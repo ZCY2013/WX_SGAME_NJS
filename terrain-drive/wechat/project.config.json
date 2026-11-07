@@ -1,0 +1,10 @@
+{
+  "description": "TERRAIN 驭境 — 微信小游戏",
+  "compileType": "game",
+  "appid": "touristappid",
+  "projectname": "terrain-drive",
+  "setting": {
+    "es6": true,
+    "minified": true
+  }
+}

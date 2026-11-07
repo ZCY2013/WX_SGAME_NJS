@@ -1,0 +1,10 @@
+{
+  "description": "RAIDEN 零号空域 — 微信小游戏",
+  "compileType": "game",
+  "appid": "touristappid",
+  "projectname": "raiden-3d",
+  "setting": {
+    "es6": true,
+    "minified": true
+  }
+}
