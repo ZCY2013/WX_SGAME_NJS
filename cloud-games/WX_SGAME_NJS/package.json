@@ -1,0 +1,11 @@
+{
+  "name": "wx-sgame-njs",
+  "private": true,
+  "scripts": {
+    "build": "node tools/build-wechat.cjs",
+    "test": "node terrain-drive/check.cjs",
+    "test:minigame": "node tools/check-minigame.cjs"
+  },
+  "dependencies": { "three": "0.162.0" },
+  "devDependencies": { "esbuild": "0.25.12", "playwright-core": "1.62.1" }
+}

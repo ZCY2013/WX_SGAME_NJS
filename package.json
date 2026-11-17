@@ -1,0 +1,20 @@
+{
+  "private": true,
+  "scripts": {
+    "start": "node tools/serve.cjs",
+    "build": "node tools/build.cjs",
+    "test": "node tests/prototype.test.cjs",
+    "test:webgl": "node tests/renderer.browser.cjs",
+    "test:hub": "node tests/hub.browser.cjs",
+    "test:touch": "node tests/touch-controls.browser.cjs",
+    "test:audio": "node tests/cloud-audio.test.cjs && node tests/cloud-audio.browser.cjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12",
+    "playwright-core": "1.62.1"
+  },
+  "dependencies": {
+    "cannon-es": "0.20.0",
+    "three": "0.162.0"
+  }
+}
