@@ -1,0 +1,21 @@
+{
+  "private": true,
+  "scripts": {
+    "start": "node tools/serve.cjs",
+    "build": "node tools/build.cjs",
+    "demo:flight": "node tools/build-flight-demo.cjs",
+    "demo:water": "node tools/build-water-demo.cjs",
+    "test": "node tests/prototype.test.cjs",
+    "test:webgl": "node tests/renderer.browser.cjs",
+    "test:hub": "node tests/hub.browser.cjs",
+    "demo:submarine": "esbuild web/submarine-demo/main.js --bundle --minify --target=es2018 --outfile=web/submarine-demo/demo.js"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12",
+    "playwright-core": "1.62.1"
+  },
+  "dependencies": {
+    "cannon-es": "0.20.0",
+    "three": "0.162.0"
+  }
+}

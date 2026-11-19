@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>入水实验场 · 小小赛车手</title><link rel="stylesheet" href="../flight-demo/style.css"><link rel="stylesheet" href="style.css"></head>
+<body>
+<header class="header"><a class="brand" href="../../index.html"><span class="brand-mark">≈</span>小小赛车手 <span class="divider">/</span> 入水实验场</a><span class="preview-label"><i></i> 效果确认 DEMO</span></header>
+<main>
+  <section class="intro"><div><p class="eyebrow">从公路，到水面，再到天空</p><h1>顺坡入水，展开另一种自由。</h1><p class="subtitle">轮胎收起，船底展开。让轻柔风线、飞沫与尾浪接住每一次变形。</p></div><div class="intro-note"><span>机械快艇 / 柔和风线</span><small>全程自动变形，保留熟悉的红车双条纹。</small></div></section>
+  <div class="workspace">
+    <section class="stage-card" aria-label="入水变船效果展示">
+      <div class="viewport" id="viewport"><canvas id="world" aria-label="小车变快艇三维演示"></canvas><canvas id="wind" aria-hidden="true"></canvas>
+        <div class="scene-top"><div class="phase"><span id="leg">01 / 03</span><strong id="phase">小车行驶</strong></div><div class="camera-controls"><button data-view="chase" class="selected">跟随</button><button data-view="side">侧面</button><button data-view="top">俯看</button></div></div>
+        <div class="flight-stats"><div><small>当前速度</small><strong id="speed-value">180 <em>km/h</em></strong></div><div><small>变形进度</small><strong id="transform">0 <em>%</em></strong></div></div>
+        <div class="scene-caption" id="caption">顺坡下水 · 自动变形</div><div class="error" id="error" hidden></div>
+      </div>
+      <div class="transport"><button class="play" id="play">Ⅱ 暂停</button><button id="replay">↺ 重播本组</button><button id="slow" aria-pressed="false">0.5× 慢看</button><span id="clock">00.0 / 00.0</span></div>
+      <div class="timeline-wrap"><label class="sr-only" for="timeline">定位变形阶段</label><input type="range" id="timeline" min="0" max="1000" step="1" value="0"><div class="timeline-labels"><span>下坡触水</span><span>收轮展壳</span><span>快艇航行</span><span>出水还原</span></div><div id="timeline-marks"></div></div>
+    </section>
+    <aside class="config-card"><div class="config-heading"><span class="eyebrow">先看清每一次变化</span><span class="number">陆 / 水 / 空</span></div>
+      <h2>把冒险组合起来</h2><p class="config-copy">先看单次入水，再串联飞行或连续水段。重播保留当前组合。</p>
+      <label class="trail-label" for="mode">展示组合<select id="mode"><option value="mixed">下水 → 飞行 → 随机段</option><option value="water">单次入水变船</option><option value="chain">连续三段水路</option></select></label>
+      <div class="field"><label for="duration">水上航行 <output id="duration-value">5.5 s</output></label><input id="duration" type="range" min="4" max="8" step=".1" value="5.5"></div>
+      <div class="field"><label for="speed">预览巡航速度 <output id="target-speed">180 km/h</output></label><input id="speed" type="range" min="60" max="280" step="10" value="180"><div class="range-hint"><span>低速风线淡出</span><span>入水后平滑减速</span></div></div>
+      <div class="effect-options"><label><input type="checkbox" id="wind-on" checked> 柔和风线</label><label><input type="checkbox" id="boost"> 加速效果</label></div>
+      <p class="config-copy">少量细线留在画面两侧，保持前路清晰；变船时水花短促，航行时保留 V 形尾浪。</p>
+      <button class="random" id="random">✧ 随机新组合 <span>↗</span></button><div class="seed-row"><span id="seed"></span><label><input type="checkbox" id="auto-random"> 每轮随机</label></div><div class="recipe-list" id="recipes"></div>
+    </aside>
+  </div>
+  <footer><span><i></i> 先触水，再收轮展壳；出水先放轮，再收壳还原。</span><span>独立效果展示 · 已接入小小赛车手</span></footer>
+</main><script src="demo.js"></script></body></html>
