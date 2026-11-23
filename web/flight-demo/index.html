@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>飞跃实验场 · 小小赛车手</title><link rel="stylesheet" href="style.css"></head>
+<body>
+<header class="header"><a class="brand" href="../../index.html"><span class="brand-mark">↗</span>小小赛车手 <span class="divider">/</span> 飞跃实验场</a><span class="preview-label"><i></i> 效果预览 DEMO</span></header>
+<main>
+  <section class="intro"><div><p class="eyebrow">从公路，到天空</p><h1>这一跳，飞得更远。</h1><p class="subtitle">冲上跳台，展开机翼。多留一会儿天空，再稳稳变回小车。</p></div><div class="intro-note"><span>可组合 / 可随机 / 可重播</span><small>拖动时间轴，慢慢看清每一次变形。</small></div></section>
+  <div class="workspace">
+    <section class="stage-card" aria-label="变形跳跃展示">
+      <div class="viewport" id="viewport"><canvas id="world" aria-label="赛车变飞机三维演示"></canvas>
+        <div class="scene-top"><div class="phase"><span id="leg">01 / 02</span><strong id="phase">加速接近</strong></div><div class="camera-controls" aria-label="观察视角"><button data-view="chase" class="selected">跟随</button><button data-view="side">侧面</button><button data-view="top">俯看</button></div></div>
+        <div class="flight-stats"><div><small>离地高度</small><strong id="altitude">0.0 <em>m</em></strong></div><div><small>本次滞空</small><strong id="airtime">0.0 <em>s</em></strong></div></div>
+        <div class="scene-caption" id="caption">红色小赛车 · 准备起跳</div><div class="error" id="error" hidden></div>
+      </div>
+      <div class="transport"><button class="play" id="play" aria-label="暂停播放">Ⅱ 暂停</button><button id="replay">↺ 重播本组</button><button id="slow" aria-pressed="false">0.5× 慢看</button><span id="clock">00.0 / 00.0</span></div>
+      <div class="timeline-wrap"><label class="sr-only" for="timeline">演示时间轴</label><input type="range" id="timeline" min="0" max="1000" step="1" value="0"><div class="timeline-labels"><span>冲上跳台</span><span>展翼收轮</span><span>长时滑翔</span><span>落地收翼</span></div><div id="timeline-marks"></div></div>
+    </section>
+    <aside class="config-card"><div class="config-heading"><span class="eyebrow">你的飞行配方</span><span class="number">01—03</span></div>
+      <h2>把下一跳组合起来</h2><p class="config-copy">选择连续跳跃次数，或交给随机灵感。</p>
+      <div class="segments" id="counts" aria-label="组合段数"><button data-count="1">单次跳跃</button><button data-count="2" class="selected">连续双跳</button><button data-count="3">三段组合</button></div>
+      <div class="field"><label for="duration">滞空时长 <output id="duration-value">4.8 s</output></label><input id="duration" type="range" min="3.2" max="6.2" step=".1" value="4.8"><div class="range-hint"><span>原版约 1.15 秒</span><span>更从容地滑翔</span></div></div>
+      <div class="field"><label for="height">跳跃高度 <output id="height-value">8.0 m</output></label><input id="height" type="range" min="5" max="12" step=".1" value="8"></div>
+      <div class="select-grid"><label>飞行轨迹<select id="profile"><option value="glide">长时滑翔</option><option value="arc">高抛跃升</option></select></label><label>机翼形态<select id="wing"><option value="straight">折叠直翼</option><option value="swept">后掠翼</option><option value="delta">三角翼</option></select></label></div>
+      <label class="trail-label" for="trail">空中尾流<select id="trail"><option value="cyan">冰蓝喷焰</option><option value="gold">金色星尾</option><option value="mint">薄荷气流</option></select></label>
+      <button class="random" id="random">✧ 随机新组合 <span>↗</span></button>
+      <div class="seed-row"><span id="seed">组合 #20261117</span><label><input type="checkbox" id="auto-random"> 每轮随机</label></div>
+      <div class="recipe-list" id="recipes"></div>
+    </aside>
+  </div>
+  <footer><span><i></i> 展翼后收轮，着陆前放轮，触地后再收翼。</span><span>先确认效果，再接入正式赛道。</span></footer>
+</main>
+<script src="demo.js"></script></body></html>

@@ -1,4 +1,5 @@
-import { clamp, LANE_SCALE } from './track';
+import { clamp, LANE_SCALE, CAR_DISTANCE } from './track';
+import { iceGrip, gust } from './course-events';
 
 function spring() {
   return { position: 0, velocity: 0 };
@@ -26,7 +27,22 @@ export default class VehicleMotion {
   update(game, dt) {
     if (dt <= 0) return;
     const beforeLane = game.lane;
-    game.lane += (game.targetLane - game.lane) * (1 - Math.exp(-18 * dt));
+    let aim=game.targetLane;
+    const world=game.progress+CAR_DISTANCE;
+    const grip=game.events ? iceGrip(world,game.lane) : 0;
+    if(game.events){
+      const events=game.events;
+      const push=gust(world,game.flightPose.airborne)*events.windSide*.42;
+      events.windOffset+=(push-events.windOffset)*(1-Math.exp(-3*dt));
+      aim=clamp(aim+events.windOffset,-.82,.82);
+      if(grip>0){
+        // Low traction preserves lateral velocity after the player eases the steering.
+        const requested=clamp((aim-game.lane)*5,-1.4,1.4);
+        events.iceVelocity+=(requested-events.iceVelocity)*(1-Math.exp(-3.5*dt));
+      }else events.iceVelocity=clamp(this.lateralSpeed/LANE_SCALE,-1.4,1.4);
+    }
+    const normalStep=(aim-game.lane)*(1-Math.exp(-18*dt));
+    game.lane=clamp(game.lane+normalStep*(1-grip)+(game.events?.iceVelocity || 0)*dt*grip,-.82,.82);
     this.lateralSpeed = (game.lane - beforeLane) * LANE_SCALE / dt;
     const acceleration = (game.speed - this.previousSpeed) * 0.1 / dt;
     this.previousSpeed = game.speed;

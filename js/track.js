@@ -1,16 +1,31 @@
-export const GATES = [{ at: 1050 }, { at: 3750 }];
-export const FINISH = 48000;
-export const COURSE_ID = 'endurance-random-v2';
-export const STAGE_LENGTH = 6000;
-export const STAGES = ['起步热身', '连弯练习', '桥梁穿行', '隧道节奏', '换道挑战', '跳台连线', '综合挑战', '终点冲刺']
-  .map((name, index) => ({ name, number: index + 1, start: index * STAGE_LENGTH, end: (index + 1) * STAGE_LENGTH }));
+export const GATES = [{ at: 1100 }, { at: 4790 }];
+export const FINISH = 11550;
+export const RACE_SECONDS = 90;
+export const CLOCK_RATE = 2;
+export const COURSE_ID = 'alpine-spiral-v3';
+export const STAGE_LENGTH = 7200;
+export const STAGES = ['起步热身', '终点冲刺']
+  .map((name, index) => ({ name, number: index + 1, start: index * STAGE_LENGTH, end: Math.min(FINISH, (index + 1) * STAGE_LENGTH) }));
 export const SPEED = { simple: 165, simpleBoost: 260, advanced: 225, boost: 320 };
 export const CAR_DISTANCE = 100;
 export const BOOST_SECONDS = 3;
-export const RAMPS = [480, 3100];
-export const BRIDGES = [[1380, 1720], [4000, 4320]];
-export const TUNNELS = [[2160, 2760], [4580, 5180]];
+export const RAMPS = [480, 4040];
+export const BRIDGES = [[1240, 1580], [4990, 5310]];
+export const TUNNELS = [[2660, 3260], [5720, 6320]];
 export const WORLD_SCALE = 0.1;
+// Straight recovery route between the first bridge and the tunnel.
+export const SUB_ROUTE = { entrance: 1670, outlet: 2200, landing: 2270, lane: .55, halfWidth: 2.1,
+  cruiseStretch: 2.52 };
+export const SHAFTS = [
+  { at: SUB_ROUTE.entrance, halfLength: 21 },
+  { at: SUB_ROUTE.outlet, halfLength: 31 },
+];
+// Straight approaches between existing bridges, flight corridors and tunnels.
+export const WATER_SLOTS = STAGES.map(({ start }, index) => {
+  const from = start + (index === 0 ? 6380 : 2650);
+  return { start: from, enter: from + 155, leave: from + (index === 0 ? 615 : 915),
+    end: from + (index === 0 ? 760 : 1090) };
+});
 export const LANE_SCALE = 5.8;
 export const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 
@@ -18,25 +33,14 @@ export const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 // approaches, bridges and finish remain straight in the same coordinate space.
 export const ROAD_POINTS = [
   [-300, -2.8], [320, 4], [TUNNELS[0][0] - 1250, 0],
-  [TUNNELS[0][1] + 100, 0], [3095, -1.8],
+  [TUNNELS[0][1] + 100, 0], [3795, -1.8],
   [TUNNELS[1][0] - 1250, 0], [STAGE_LENGTH, 0],
 ];
 
-// Each later stage varies bend direction, tunnel length and obstacle lanes.
-// Gates and bridges sit on straight sections; every tunnel has a clear approach.
-const tunnelLengths = [700, 850, 600, 900, 750, 850, 700];
-for (let index = 1; index < STAGES.length; index++) {
-  const base = index * STAGE_LENGTH;
-  const side = index % 2 ? -1 : 1;
-  const tunnelStart = base + 3400;
-  const tunnelEnd = tunnelStart + tunnelLengths[index - 1];
-  GATES.push({ at: base + 1350 }, { at: base + 5500 });
-  RAMPS.push(base + 450, base + 4650);
-  BRIDGES.push([base + 1750, base + 2150]);
-  TUNNELS.push([tunnelStart, tunnelEnd]);
-  ROAD_POINTS.push([base + 450, side * (2.8 + index % 3 * 0.35)], [base + 1050, 0],
-    [tunnelEnd + 100, 0], [base + 4850, -side * 2.8], [base + 5350, 0], [base + STAGE_LENGTH, 0]);
-}
+RAMPS.push(7840);
+GATES.push({ at: 8860 }, { at: 11290 });
+BRIDGES.push([9300, 9700]);
+ROAD_POINTS.push([7840, -3], [8540, 0]);
 ROAD_POINTS.push([FINISH + 700, 0]);
 
 export function stageAt(world) {

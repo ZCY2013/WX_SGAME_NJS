@@ -151,6 +151,14 @@ const server = http.createServer((req, res) => {
     await advance(180); await frame('three-road');
     await advance(420); assert(await page.evaluate(() => game.jump > 0)); await frame('three-jump');
     await advance(730); await frame('guidance-first');
+    const flyingVehicle = await page.evaluate(() => ({ height: game.flightPose.height,
+      deploy: game.flightPose.deploy, cameraHeight: game.scene.camera.position.y,
+      wings: game.scene.vehicle.wings.every(wing => wing.pivot.visible),
+      wheels: game.scene.wheels.every(wheel => wheel.steering.position.y > .6),
+      targetLift: game.scene.gateMarkers[0].lift, speed: game.speed, limit: game.flight.recipe.speedLimit }));
+    assert(flyingVehicle.height > 4 && flyingVehicle.deploy === 1 && flyingVehicle.wings && flyingVehicle.wheels);
+    assert(flyingVehicle.targetLift > 2 && flyingVehicle.cameraHeight > flyingVehicle.height
+      && flyingVehicle.speed <= flyingVehicle.limit, 'camera, fruit targets and speed follow the flight');
     const firstLane = await page.evaluate(() => game.gates[0].lane);
     assert(await page.evaluate(() => game.gateNotice().phase === 'approach' && game.scene.gateMarkers[0].pad.visible));
     await steerTo(firstLane);
@@ -162,20 +170,31 @@ const server = http.createServer((req, res) => {
     assert(await page.evaluate(() => game.gateNotice().detail.includes(game.gates[0].fruit.name)));
     await steerTo(0);
     await advance(1750); await frame('three-entrance');
-    await advance(2360); await frame('three-tunnel');
+    await advance(2860); await frame('three-tunnel');
     const metrics = await page.evaluate(() => ({ webgl2: game.scene.renderer.capabilities.isWebGL2,
       tunnelCount: game.scene.tunnels.length, triangles: game.scene.renderer.info.render.triangles,
       drawCalls: game.scene.renderer.info.render.calls, geometryCount: game.scene.renderer.info.memory.geometries,
       carX: game.scene.car.position.x, cameraX: game.scene.camera.position.x }));
     assert.equal(metrics.tunnelCount, courseInfo.tunnels);
     assert(metrics.triangles > 500 && Math.abs(metrics.carX - metrics.cameraX) < 0.01);
-    await advance(3300); await frame('guidance-second');
+    const secondGate = await page.evaluate(() => game.gates[1].at-course.CAR_DISTANCE);
+    await advance(secondGate-350); await frame('guidance-second');
     await steerTo(await page.evaluate(() => game.gates[1].lane));
-    await advance(3740);
+    await advance(secondGate+90);
     assert.equal(await page.evaluate(() => game.fruitHits), 2);
     await steerTo(0);
     const routeChecks = [];
-    for (const checkpoint of [5500, 8000, 9600, 12500, 24000, 42000, 47000]) {
+    const shore = await page.evaluate(() => game.waters[0]);
+    await advance(shore.enter + 260 - 100);
+    await frame('water-applied-sailing');
+    assert(await page.evaluate(() => game.waterPose.boat === 1 && game.scene.vehicle.hull.visible
+      && game.scene.wakes.every(w => w.visible) && game.scene.car.position.y < -2
+      && game.scene.waterGroups.get(game.waterPose.slot).wet.visible));
+    await advance(shore.end - 95);
+    await frame('water-applied-restored');
+    assert(await page.evaluate(() => !game.waterPose && !game.scene.vehicle.hull.visible
+      && !game.scene.wakes.some(w => w.visible) && game.scene.car.position.y === 0));
+    for (const checkpoint of [7850, 9600, 11000]) {
       await advance(checkpoint); await frame('long-course-' + checkpoint);
       routeChecks.push(await page.evaluate(() => {
         const terrain = game.scene.scene.getObjectByName('terrain');
@@ -189,7 +208,7 @@ const server = http.createServer((req, res) => {
     await advance(courseInfo.finish); await frame('three-finish');
     const fullRace = await page.evaluate(() => ({ state: game.state, elapsed: game.elapsed,
       stage: game.currentStage().number, allGates: game.gatesDone.every(Boolean), allRamps: game.rampsUsed.every(Boolean) }));
-    assert(fullRace.state === 'finish' && fullRace.elapsed >= 180 && fullRace.stage === 8 && fullRace.allGates && fullRace.allRamps);
+    assert(fullRace.state === 'finish' && fullRace.elapsed <= 90 && fullRace.stage === 2 && fullRace.allRamps);
     const oldSeed = await page.evaluate(() => game.seed);
     await page.mouse.click(310, 312); await frame('random-replay');
     assert.notEqual(await page.evaluate(() => game.seed), oldSeed);
@@ -201,6 +220,7 @@ const server = http.createServer((req, res) => {
     await page.mouse.click(530, 312);
     assert.equal(await page.evaluate(() => game.state), 'menu');
     await page.mouse.click(422, 300);
+    await page.evaluate(() => game.startState(12345));
     await page.mouse.move(740, 215); await page.mouse.down();
     await page.evaluate(() => { for (let i = 0; i < 30; i++) game.update(1 / 60); });
     assert(await page.evaluate(() => game.motion.pitch.position > 0.04));
@@ -253,20 +273,99 @@ const server = http.createServer((req, res) => {
       game.rampsUsed = course.RAMPS.map(at => at <= game.progress + course.CAR_DISTANCE); game.cameraRig.reset(game);
     });
     await frame('random-fruit-small-screen');
+    const flightVariants = [];
+    for (const wing of ['straight', 'swept', 'delta']) {
+      await page.evaluate(wing => {
+        game.mode = 'simple'; game.startState(12345); game.state = 'race';
+        // Authoring a recipe exercises the same component combinations as the demo.
+        Object.assign(game.flights[0], { wing, profile: 'glide', trail: 'mint' });
+        while (!game.flight || game.flight.elapsed < game.flights[0].duration * .45) game.update(1 / 60);
+      }, wing);
+      await frame('flight-applied-' + wing);
+      flightVariants.push(await page.evaluate(() => {
+        const { scene, flightPose } = game;
+        const points = scene.vehicle.wings.map(wing => {
+          const position = wing.light.getWorldPosition(scene.cameraTarget.clone()).project(scene.camera);
+          return { x: position.x, y: position.y, z: position.z };
+        });
+        return { wing: game.flight.recipe.wing, height: flightPose.height, points,
+          trails: scene.flightTrails.every(line => line.visible), triangles: scene.renderer.info.render.triangles };
+      }));
+      assert(flightVariants.at(-1).points.every(point => Math.abs(point.x) < .95 && Math.abs(point.y) < .95
+        && point.z > -1 && point.z < 1), 'both wing tips fit the small-screen chase camera');
+      await page.evaluate(() => { while (game.flight.elapsed < game.flight.recipe.duration - .08) game.update(1 / 60); });
+      await frame('flight-applied-descent');
+      assert(await page.evaluate(() => game.flightPose.deploy === 1 && game.flightPose.retract === 0));
+      await page.evaluate(() => { while (game.jump > 0) game.update(1 / 60); });
+      await frame('flight-applied-touchdown');
+      assert(await page.evaluate(() => game.flightPose.deploy > .9 && game.scene.flightParticles.visible));
+      await page.evaluate(() => { while (game.flight) game.update(1 / 60); });
+      await frame('flight-applied-car');
+      assert(await page.evaluate(() => game.scene.vehicle.wings.every(wing => !wing.pivot.visible)
+        && game.scene.wheels.every(wheel => wheel.steering.position.y === .43)
+        && game.scene.flightTrails.every(line => !line.visible) && !game.scene.flightParticles.visible));
+    }
     await page.goto(url + '/?webgl1'); await page.waitForFunction(() => window.game); await frame('three-webgl1');
     assert.equal(await page.evaluate(() => game.scene.renderer.capabilities.isWebGL2), false);
+    await page.evaluate(() => { game.state = 'race'; game.startState(12345);
+      while (!game.flight || game.flightPose.deploy < 1) game.update(1 / 60); });
+    await frame('flight-applied-webgl1');
+    assert(await page.evaluate(() => game.scene.vehicle.wings.every(wing => wing.pivot.visible)));
+    await page.evaluate(() => {
+      game.startState(12345);
+      game.progress=course.SUB_ROUTE.entrance-course.CAR_DISTANCE-12;
+      game.lane=game.targetLane=course.SUB_ROUTE.lane;
+      for(let i=0;i<60;i++)game.update(1/60);
+    });
+    await frame('submarine-race-underwater');
+    assert(await page.evaluate(() => game.scene.submarine.sub.visible && game.scene.camera.position.y<0));
+    await page.evaluate(() => {
+      for(let i=0;i<720 && game.subPose.transfer<.4;i++)game.update(1/60);
+    });
+    await frame('submarine-race-hoist');
+    assert(await page.evaluate(() => game.speed===0 && game.subPose.jawOpen===0
+      && Math.abs(game.scene.hoist.claw.position.z-game.scene.car.position.z)<.001));
+    await page.evaluate(() => {for(let i=0; i<300 && game.dive; i++)game.update(1/60);});
+    await frame('submarine-race-release');
+    assert(await page.evaluate(() => game.recovered && !game.scene.submarine.sub.visible && game.speed===0));
     await page.goto(url + '/?native'); await page.waitForFunction(() => window.game);
     const nativeIndex = await prepareImpact(false); await hit(nativeIndex); await frame('physics-native-canvas');
     assert.equal(await page.evaluate(() => game.collisions), 1);
     await page.goto(url + '/?dpr2'); await page.waitForFunction(() => window.game); await frame('three-retina');
     assert.equal(await page.evaluate(() => GameGlobal.canvas.width), 1136);
     await page.mouse.click(284, 180); assert.equal(await page.evaluate(() => game.state), 'race');
+    await page.setViewportSize({width:844,height:390});
+    for(const [name,from,to,lane] of [
+      ['mine',2660,2900,-.55], ['rock',3450,3680,0], ['truck',5170,5440,0],
+      ['gust',4032,4335,0], ['driftwood',6530,6695,0], ['ice',7190,7330,.55],
+      ['vent',await page.evaluate(()=>course.SUB_ROUTE.entrance-12),await page.evaluate(()=>(course.SUB_ROUTE.entrance+course.SUB_ROUTE.outlet)/2-35),.55],
+    ]){
+      const state=await page.evaluate(({from,to,lane,name})=>{
+        game.mode='simple';game.startState(12345);game.state='race';
+        game.progress=from-course.CAR_DISTANCE;game.lane=game.targetLane=lane;
+        game.gatesDone.fill(true);
+        for(let i=0;i<900 && game.progress+course.CAR_DISTANCE<to;i++){
+          if(name==='vent' && game.dive)game.targetLane=.22;
+          game.update(1/60);
+        }
+        return { world:game.progress+course.CAR_DISTANCE, cart:game.events.railBlend, hint:game.trackHint() };
+      },{from,to,lane,name});
+      assert(state.world>=to && state.hint,name+' is reachable and telegraphed');
+      if(name==='mine')assert.equal(state.cart,1);
+      await frame('course-event-'+name);
+      if(name==='mine'){
+        await page.evaluate(()=>{while(game.progress+course.CAR_DISTANCE<2925)game.update(1/60);});
+        await frame('mine-spiral-crest');
+        assert(await page.evaluate(()=>game.scene.car.position.y>5 && Math.cos(game.scene.car.rotation.z)<-.95
+          && game.scene.camera.up.y===1 && game.speed>260));
+      }
+    }
     await page.goto(url + '/?production');
     await page.evaluate(() => nextFrame(16));
     await page.screenshot({ path: path.join(output, 'three-production.png') });
     assert.deepEqual(errors, []);
     console.log(JSON.stringify({ result: 'Seeded obstacles, fruits and WebGL checks passed', fruitPreviews,
-      metrics, fullRace, routeChecks, impact, heavyPenalty, screenshots: output }, null, 2));
+      metrics, fullRace, routeChecks, impact, heavyPenalty, flyingVehicle, flightVariants, screenshots: output }, null, 2));
   } finally {
     if (browser) await browser.close();
     server.close();

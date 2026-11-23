@@ -14,14 +14,17 @@ function loadModule(file) {
 const VehicleMotion = loadModule('vehicle-motion.js');
 const ObstaclePhysics = loadModule('obstacle-physics.js');
 const CameraRig = loadModule('camera-rig.js');
+const flightModule = loadModule('flight-motion.js');
+const speedModule = loadModule('speed-control.js');
 const layoutModule = loadModule('run-layout.js');
 const { createRunLayout, FRUITS, LANES, OBSTACLE_GAP } = layoutModule;
 const track = fs.readFileSync(path.join(__dirname, '../js/track.js'), 'utf8').replace(/export /g, '');
 const source = track + '\n' + fs.readFileSync(path.join(__dirname, '../js/main.js'), 'utf8')
   .replace(/^import .*;$/gm, '')
   .replace('export default class Main', 'class Main') + '\nthis.Main = Main;this.roadCenter = roadCenter;this.roadYaw = roadYaw;this.roadPoint = roadPoint;this.ROAD_POINTS = ROAD_POINTS;this.course = {FINISH,CAR_DISTANCE,COURSE_ID,GATES,RAMPS,TUNNELS,BRIDGES,STAGES,SPEED,BOOST_SECONDS};';
+const labels = [];
 const draw = new Proxy({}, { get: (_, key) => key === 'createLinearGradient'
-  ? () => ({ addColorStop() {} }) : () => {} });
+  ? () => ({ addColorStop() {} }) : key === 'fillText' ? value => labels.push(value) : () => {} });
 let rendered = 0;
 class RaceScene {
   resetLayout() {}
@@ -35,6 +38,7 @@ class Music {
   stop() { this.events.push('stop'); }
   playCue() { this.events.push('cue'); }
   playImpact() { this.events.push('impact'); }
+  playRail() { this.events.push('rail'); }
 }
 const records = new Map();
 const hideHandlers = [];
@@ -47,11 +51,119 @@ const wx = {
   onHide(callback) { hideHandlers.push(callback); },
   onShow(callback) { showHandlers.push(callback); },
 };
-const context = { canvas, Music, RaceScene, VehicleMotion, ObstaclePhysics, CameraRig, ...layoutModule, wx, requestAnimationFrame: () => {} };
+const eventModule=loadModule('course-events.js');
+const context = { canvas, Music, RaceScene, VehicleMotion, ObstaclePhysics, CameraRig, ...layoutModule, ...flightModule, ...speedModule, ...loadModule('water-motion.js'), ...loadModule('submarine-motion.js'), ...loadModule('gentle-wind.js'), ...eventModule, wx, requestAnimationFrame: () => {} };
 vm.createContext(context);
 vm.runInContext(source, context);
 const course = context.course;
 const bestKey = `raceBest_${course.COURSE_ID}_simple`;
+const route = loadModule('track.js').SUB_ROUTE;
+const features=eventModule.FEATURES;
+assert(features.mine.start-route.landing >= 400);
+function eventRun(at,lane=0,seed=12345){
+  const run=new context.Main({manual:true});
+  run.mode='simple';run.startState(seed);run.state='race';
+  run.progress=at-course.CAR_DISTANCE;run.lane=run.targetLane=lane;
+  run.obstacles.forEach(item=>item.hit=true);
+  run.gatesDone.fill(true);
+  return run;
+}
+function driveTo(run,world){
+  for(let i=0;i<1200 && run.progress+course.CAR_DISTANCE<world;i++)run.update(1/60);
+  assert(run.progress+course.CAR_DISTANCE>=world);
+}
+const rail=eventRun(features.mine.start-10,features.mine.lane);
+driveTo(rail,features.mine.rubble);
+assert(rail.events.onRail && rail.events.railBlend===1 && rail.music.events.includes('rail'));
+assert.equal(rail.collisions,0);
+driveTo(rail,features.mine.end+1);
+assert(!rail.events.onRail && rail.events.railBlend===0);
+for(const fps of [30,60,120]){
+  const cart=eventRun(features.mine.start-2,features.mine.lane);
+  cart.mode='advanced';
+  cart.update(1/30);
+  assert(cart.events.onRail);
+  let peak=0, summit=0, lastRoll=0;
+  for(let i=0;cart.events.onRail && i<fps*6;i++){
+    const pose=cart.events.railPose;
+    assert(pose.roll<=lastRoll+1e-8 && pose.height>=0);
+    lastRoll=pose.roll;
+    summit=Math.max(summit,pose.height);
+    peak=Math.max(peak,cart.speed);
+    cart.update(1/fps);
+  }
+  assert(!cart.events.onRail && lastRoll < -6.28 && summit>5,'unpowered entry completes a full corkscrew');
+  assert(peak>260 && cart.speed<peak-40,'automatic hauler accelerates then eases off before release');
+  const released=cart.speed;
+  cart.targetLane=0;
+  cart.update(1/fps);
+  assert(cart.speed<released && cart.lane>features.mine.lane,'road steering and throttle resume after release');
+}
+const bypass=eventRun(features.mine.start-10);
+driveTo(bypass,features.mine.end+1);
+assert(!bypass.music.events.includes('rail') && bypass.collisions===0);
+for(const [id,at,lead,lane] of [['rock',features.rock,255,.60],['truck',features.truck,335,.35],
+  ['log',features.log,170,.60]]){
+  const run=eventRun(at-lead,lane);
+  driveTo(run,at+45);
+  assert(run.events.hits.has(id) && run.collisions===1,id+' applies exactly one impact');
+}
+const ice=eventRun(features.ice.start+60,.55), dry=eventRun(features.ice.start+60,-.55);
+ice.targetLane=.79;dry.targetLane=-.31;
+for(let i=0;i<6;i++){ice.update(1/60);dry.update(1/60);}
+assert(ice.progress>dry.progress && ice.lane-.55<dry.lane+.55,'ice cuts distance and reduces steering grip');
+const wind=eventRun(course.RAMPS[1]-2);
+driveTo(wind,features.wind.start+240);
+assert(wind.flightPose.airborne && wind.lane*wind.events.windSide>.12);
+const jet=eventRun(route.entrance-10,route.lane);
+assert.equal((route.outlet-route.entrance)*loadModule('track.js').WORLD_SCALE,53);
+jet.update(.05);
+jet.targetLane=.22;
+let tookJet=false;
+for(let i=0; i<900 && jet.dive; i++){
+  jet.update(1/60);
+  if(jet.events.jetUsed && jet.lane<0)tookJet=true;
+  if(jet.subPose?.docked){assert.equal(jet.speed,0);assert.equal(jet.lane,route.lane);}
+}
+assert(tookJet && jet.recovered,'optional current moves the sub sideways and still docks under the claw');
+for (const mode of ['simple','advanced']) {
+  const run = new context.Main({manual:true});
+  run.mode=mode;
+  run.startState(12345);
+  run.state='race';
+  run.progress=route.entrance-course.CAR_DISTANCE-9;
+  run.lane=run.targetLane=route.lane;
+  run.speed=165;
+  run.gas=mode === 'advanced' ? 1 : null;
+  run.update(1/60);
+  assert(run.dive, 'steering into the marked shaft starts the sequence');
+  let stoppedFrames=0, wheelDistance, carried=false;
+  for (let i=0;run.dive && i<900;i++) {
+    run.update(1/60);
+    if (!run.subPose?.docked) continue;
+    if (!stoppedFrames) wheelDistance=run.wheelDistance;
+    stoppedFrames++;
+    assert.equal(run.speed,0,'powered speed must remain zero through pickup and release');
+    assert.equal(run.wheelDistance,wheelDistance);
+    if (run.subPose.transfer>0 && run.subPose.transfer<1) carried=true;
+  }
+  assert(run.recovered && carried && stoppedFrames>90);
+  assert.equal(run.progress+course.CAR_DISTANCE,route.landing);
+  assert.equal(run.speed,0);
+  run.update(1/60);
+  assert(run.speed>0 && run.speed<3,'normal throttle resumes only after release');
+  const releaseTime=run.elapsed;
+  const chooseRail=mode==='advanced';
+  if(chooseRail) run.targetLane=features.mine.lane;
+  driveTo(run,features.mine.start);
+  assert(run.elapsed-releaseTime>2,'release leaves time to accelerate and change lanes');
+  assert.equal(run.events.onRail,chooseRail,'the driver can enter or bypass the mine after recovery');
+  run.startState(12345);
+  run.progress=route.entrance-course.CAR_DISTANCE-9;
+  run.speed=165;
+  for(let i=0;i<8;i++)run.update(1/60);
+  assert(run.progress+course.CAR_DISTANCE>route.entrance && !run.dive && !run.recovered,'centre lane bypasses the shaft after replay');
+}
 records.set('raceBest_simple', 7);
 
 function placeObstacle(run, index, item) {
@@ -74,7 +186,7 @@ assert(game.lane > 0 && game.lane < game.targetLane, 'steering responds on the n
 game.progress = 379;
 game.update(0.02);
 assert(game.jump > 0 && game.rampsUsed[0]);
-game.progress = 949;
+game.progress = course.GATES[0].at-course.CAR_DISTANCE-1;
 game.lane = game.targetLane = game.gates[0].lane;
 game.update(0.02);
 assert.equal(game.fruitHits, 1);
@@ -85,6 +197,8 @@ game.lane = game.targetLane = -0.45;
 game.update(0.02);
 assert.equal(game.bump, 0, 'airborne car clears a barrier');
 game.jump = 0;
+game.flight = null;
+game.flightPose = flightModule.sampleFlight(null, 0);
 game.progress = 1729;
 game.update(0.02);
 assert(game.bump > 0, 'barrier slows the car after landing');
@@ -93,10 +207,10 @@ assert(game.music.events.includes('impact'));
 assert(game.physics.bodies[1].mass > 0, 'a hit activates the barrier rigid body');
 assert(game.physics.bodies[1].velocity.z < 0, 'the barrier moves forward after impact');
 for (let i = 0; i < 180; i++) game.update(1 / 60);
-game.progress = 2999;
+game.progress = course.RAMPS[1]-course.CAR_DISTANCE-1;
 game.update(0.02);
 assert(game.rampsUsed[1], 'second half of the course has a jump');
-game.progress = 3649;
+game.progress = course.GATES[1].at-course.CAR_DISTANCE-1;
 game.lane = game.targetLane = game.gates[1].lane;
 game.update(0.02);
 assert.equal(game.fruitHits, 2);
@@ -163,24 +277,29 @@ assert.equal(game.seed, seedBeforeHide, 'backgrounding does not reroll the round
 const cruise = new context.Main();
 cruise.startState(12345);
 cruise.state = 'race';
-while (!cruise.rampsUsed[0] || cruise.jump > 0) cruise.update(0.05);
-const firstLanding = cruise.elapsed;
 while (!cruise.gatesDone[0]) cruise.update(0.05);
-assert(cruise.elapsed - firstLanding > 1.8, 'first fruit choice follows landing');
+assert(cruise.flightPose.airborne && cruise.flightPose.height > 2, 'fruit selection also works during the longer flight');
+while (cruise.jump > 0) cruise.update(0.05);
+assert.equal(cruise.flightPose.airTime, cruise.flights[0].duration, 'landing preserves the configured airtime');
 for (let i = 0; i < 8000 && cruise.state === 'race'; i++) cruise.update(0.05);
 assert.equal(cruise.state, 'finish');
-assert(cruise.elapsed >= 180 && cruise.elapsed < 360, 'ordinary driving lasts at least three minutes');
-assert(cruise.rampsUsed.length === course.RAMPS.length && cruise.rampsUsed.every(Boolean), 'all extended ramps activate');
-assert(cruise.gatesDone.length === course.GATES.length && cruise.gatesDone.every(Boolean), 'all extended gates are processed');
-assert.equal(cruise.currentStage().number, course.STAGES.length);
-
-const distance = course.FINISH - course.CAR_DISTANCE;
-const optimisticBoostTime = course.GATES.length * (course.BOOST_SECONDS + 0.05);
-const advancedLowerBound = (distance - (course.SPEED.boost - course.SPEED.advanced) * optimisticBoostTime) / course.SPEED.advanced;
-assert(advancedLowerBound >= 180, 'even maximum boost speed for every available boost cannot beat three minutes');
-assert(distance / course.SPEED.simpleBoost >= 180, 'simple mode cannot beat three minutes even at continuous boost speed');
-
-function completeRace(mode, seed = 12345) {
+assert(!cruise.timedOut && cruise.elapsed > 45 && cruise.elapsed <= 90);
+const idle = new context.Main();
+idle.mode = 'advanced'; idle.startState(1); idle.state = 'race';
+for (const [elapsed, expected] of [[0,'3:00'], [.5,'2:59'], [45,'1:30'], [60,'1:00'], [89.99,'0:01']]) {
+  idle.update(.01, elapsed-idle.elapsed);
+  assert.equal(idle.state,'race');
+  labels.length=0;
+  idle.hud();
+  assert(labels.includes(expected), 'race clock should show '+expected);
+}
+idle.update(.02, .02);
+assert(idle.timedOut && idle.elapsed === 90 && idle.progress === 0);
+labels.length=0;
+idle.hud();
+idle.overlay();
+assert(labels.includes('0:00') && labels.includes('比赛用时  3:00'));
+function completeRace(mode, seed = 12345, takeDive = false) {
   const run = new context.Main();
   run.mode = mode;
   run.startState(seed);
@@ -194,37 +313,81 @@ function completeRace(mode, seed = 12345) {
       && item.at - world < Math.max(180, run.speed * 0.75) && Math.abs(lane - item.lane) < 0.43);
     if (obstacle) lane = [-0.7, 0, 0.7].filter(value => Math.abs(value - obstacle.lane) > 0.43)
       .sort((a, b) => Math.abs(a - lane) - Math.abs(b - lane))[0];
-    run.targetLane = lane;
+    const truckDistance=eventModule.FEATURES.truck-world;
+    if(truckDistance<145 && truckDistance>-25){
+      const crossingTime=run.events.truckTime+Math.max(0,truckDistance)/Math.max(1,run.speed);
+      lane=eventModule.truckX(crossingTime,run.events.side)>0 ? -.80 : .80;
+    }
+    if(Math.abs(world-eventModule.FEATURES.rock)<85)lane=-.65*run.events.side;
+    if(Math.abs(world-eventModule.FEATURES.log)<100)lane=-.65*run.events.side;
+    run.targetLane = takeDive && world > route.entrance-110 && world < route.entrance ? route.lane : lane;
+    const previousSpeed = run.speed;
     run.update(1 / 60);
+    if (!run.collisionRecovery && !run.dive) assert(Math.abs(run.speed - previousSpeed) <= 160 / 60 + .011,
+      'boost pickup/expiry, takeoff, flight and landing never snap the speed');
+    if (run.flightPose.airborne) {
+      assert(run.speed <= run.flight.recipe.speedLimit + 1e-9, 'boost respects the flight corridor');
+      assert(!course.TUNNELS.some(([start, end]) => run.progress + course.CAR_DISTANCE >= start
+        && run.progress + course.CAR_DISTANCE <= end), 'the vehicle lands before entering any tunnel');
+    }
   }
   assert.equal(run.state, 'finish');
   assert.equal(run.fruitHits, course.GATES.length, 'full run collects every boost');
   assert.equal(run.collisions, 0, 'clean driver avoids obstacles across the entire course');
-  assert(run.elapsed >= 180 && run.elapsed < 330, 'clean boosted run still lasts over three minutes');
+  if (takeDive) assert(run.recovered,'the optional route rejoins the full race');
+  assert(!run.timedOut && run.elapsed > 35 && run.elapsed <= 90, 'clean driver can finish the sprint');
   return Number(run.elapsed.toFixed(2));
 }
-const courseTimes = { simpleAllBoosts: completeRace('simple'), advancedAllBoosts: completeRace('advanced'),
-  ordinaryCruise: Number(cruise.elapsed.toFixed(2)), theoreticalFastest: Number(advancedLowerBound.toFixed(2)) };
+const courseTimes = { simpleAllBoosts: completeRace('simple'), simpleDive: completeRace('simple',12345,true), advancedAllBoosts: completeRace('advanced'),
+  ordinaryCruise: Number(cruise.elapsed.toFixed(2)) };
+
+function speedAt(fps) {
+  let speed = 165;
+  for (const target of [260, 165, 320, 140]) for (let i = 0; i < fps; i++) {
+    speed = speedModule.approachSpeed(speed, target, 150, 160, 1 / fps);
+  }
+  return speed;
+}
+assert(Math.abs(speedAt(30) - speedAt(120)) < .02, 'speed response is stable across frame rates');
+const fadingBoost = new context.Main();
+fadingBoost.mode = 'advanced'; fadingBoost.startState(12345); fadingBoost.state = 'race';
+fadingBoost.obstacles.forEach(item => { item.hit = true; });
+fadingBoost.gatesDone[0] = true;
+fadingBoost.progress = 2000; fadingBoost.speed = 320; fadingBoost.boost = .001; fadingBoost.gas = 1;
+fadingBoost.update(1 / 60); fadingBoost.update(1 / 60);
+assert(fadingBoost.speed > 315 && fadingBoost.speed < 320, 'expired boost eases down instead of snapping to 225');
+for (let i = 0; i < 180; i++) fadingBoost.update(1 / 60);
+assert(fadingBoost.speed < 226, 'boost does not leave a permanent higher speed');
 
 assert.equal(JSON.stringify(createRunLayout(0)), JSON.stringify(createRunLayout(0)), 'zero is a reproducible seed');
 assert.notEqual(JSON.stringify(createRunLayout(1)), JSON.stringify(createRunLayout(2)), 'different seeds produce different rounds');
 for (let seed = 0; seed < 1024; seed++) {
   const layout = createRunLayout(seed);
-  assert.equal(layout.obstacles.length, 40);
+  assert.equal(layout.obstacles.length, 5);
   assert.equal(layout.gates.length, course.GATES.length);
   layout.obstacles.forEach((item, index) => {
+    assert(item.at < route.outlet-150 || item.at > features.mine.end+160, 'recovery straight and rail stay clear');
     assert(LANES.includes(item.lane));
     assert(item.at >= course.CAR_DISTANCE + 640 && item.at <= course.FINISH - 200);
     if (index) assert(item.at - layout.obstacles[index - 1].at >= OBSTACLE_GAP, 'obstacles leave time to change lanes');
-    assert(!course.RAMPS.some(at => item.at >= at - 160 && item.at <= at + 640), 'ramps and landing zones stay clear');
+    assert(!layout.flights.some(flight => item.at >= flight.at - 160 && item.at <= flight.clearUntil), 'the entire flight and landing zone stay clear');
     assert(!course.GATES.some(gate => item.at >= gate.at - 450 && item.at <= gate.at + 260), 'fruit selection zones stay clear');
     assert(!course.TUNNELS.some(([start, end]) => Math.abs(item.at - start) <= 160 || Math.abs(item.at - end) <= 160),
       'portals stay clear');
   });
+  assert.equal(layout.flights.length, course.RAMPS.length);
+  for (const flight of layout.flights) {
+    assert(flight.duration >= 3.8 && flight.duration <= 6 && flight.height >= 6 && flight.height <= 10);
+    assert(flight.speedLimit > 0 && flight.speedLimit <= flightModule.FLIGHT_MAX_SPEED + 1e-9);
+    const nextBoundary = Math.min(course.TUNNELS.find(([start]) => start > flight.at)?.[0] ?? course.FINISH,
+      course.RAMPS[flight.index + 1] ?? course.FINISH, course.FINISH);
+    assert(flight.at + flight.speedLimit * flight.duration + 650 <= nextBoundary + 1e-9,
+      'each random flight has room to land and fold before the next structure');
+  }
   for (const stage of course.STAGES) {
     const obstacles = layout.obstacles.filter(item => item.at >= stage.start && item.at < stage.end);
-    assert.equal(obstacles.length, 5);
-    assert.equal(obstacles.filter(item => item.big).length, 3, 'every seed has the same obstacle difficulty budget');
+    assert.equal(obstacles.length, stage.number === 1 ? 3 : 2);
+    assert.equal(obstacles.filter(item => item.big).length, stage.number === 1 ? 2 : 1, 'every seed has the same obstacle difficulty budget');
   }
   layout.gates.forEach((gate, index) => {
     assert.equal(gate.at, course.GATES[index].at);
@@ -232,19 +395,60 @@ for (let seed = 0; seed < 1024; seed++) {
     assert.equal(gate.choices[LANES.indexOf(gate.lane)].id, gate.fruit.id, 'the highlighted lane contains the requested fruit');
     if (index) assert.notEqual(gate.fruit.id, layout.gates[index - 1].fruit.id, 'consecutive goals vary');
   });
-  for (const fruit of FRUITS) assert(layout.gates.filter(gate => gate.fruit.id === fruit.id).length >= 3, 'every round includes all five fruits');
-  for (const lane of LANES) assert(layout.gates.filter(gate => gate.lane === lane).length >= 5, 'targets use all three lanes');
+  assert.equal(new Set(layout.gates.map(g => g.fruit.id)).size, layout.gates.length);
+  assert.equal(new Set(layout.gates.map(g => g.lane)).size, 3);
 }
 for (const seed of [0, 42, 2026, 4294967295]) completeRace('advanced', seed);
 const seededRun = new context.Main();
 seededRun.startState(0);
-const seededLayout = JSON.stringify([seededRun.obstacles, seededRun.gates]);
+const seededLayout = JSON.stringify([seededRun.obstacles, seededRun.gates, seededRun.flights]);
 seededRun.startState(1);
-assert.notEqual(JSON.stringify([seededRun.obstacles, seededRun.gates]), seededLayout);
+assert.notEqual(JSON.stringify([seededRun.obstacles, seededRun.gates, seededRun.flights]), seededLayout);
 seededRun.startState(0);
-assert.equal(JSON.stringify([seededRun.obstacles, seededRun.gates]), seededLayout, 'replaying a seed restores its exact layout');
+assert.equal(JSON.stringify([seededRun.obstacles, seededRun.gates, seededRun.flights]), seededLayout, 'replaying a seed restores its exact layout and flight combinations');
 seededRun.startState();
 assert.notEqual(seededRun.seed, 0, 'a normal restart draws a fresh seed');
+
+// Exercise all composable visual recipes and the integrated takeoff/landing lifecycle.
+for (const wing of ['straight', 'swept', 'delta']) for (const profile of ['glide', 'arc']) {
+  for (const trail of ['cyan', 'gold', 'mint']) {
+    const recipe = { wing, profile, trail, duration: 6, height: 10 };
+    const { sampleFlight } = flightModule;
+    const launch = sampleFlight(recipe, 0), cruisePose = sampleFlight(recipe, 3);
+    const descent = sampleFlight(recipe, 5.9), landing = sampleFlight(recipe, 6.01);
+    const folded = sampleFlight(recipe, 6 + flightModule.FLIGHT_LANDING_TIME);
+    assert.equal(launch.height, flightModule.FLIGHT_RAMP_HEIGHT);
+    assert(launch.deploy === 0 && launch.retract === 0, 'wheels leave the ramp before transforming');
+    assert(cruisePose.deploy === 1 && cruisePose.retract === 1 && cruisePose.height >= 9.9);
+    assert(descent.deploy === 1 && descent.retract === 0, 'wheels extend before touchdown, wings stay open');
+    assert(!landing.airborne && landing.height === 0 && landing.deploy > .9 && landing.impact > .9);
+    assert(folded.deploy === 0 && folded.impact < 1e-9 && folded.retract === 0, 'landing finishes as the original car');
+    for (let time = 0; time < 6.85; time += .025) {
+      const pose = sampleFlight(recipe, time);
+      assert(Object.values(pose).filter(value => typeof value === 'number').every(Number.isFinite));
+      assert(pose.height >= 0 && pose.deploy >= 0 && pose.deploy <= 1);
+    }
+  }
+}
+const airBrake = new context.Main();
+airBrake.mode = 'advanced'; airBrake.startState(12345); airBrake.state = 'race';
+airBrake.progress = 0;
+airBrake.speed = 300; airBrake.boost = 3; airBrake.gas = 1;
+while (!airBrake.flight) airBrake.update(1 / 60);
+assert(airBrake.flightPose.airborne && airBrake.speed <= airBrake.flights[0].speedLimit);
+airBrake.targetLane = .55; airBrake.brake = 2;
+for (let frame = 0; frame < 90; frame++) airBrake.update(1 / 60);
+assert(airBrake.speed === 0 && airBrake.boost === 0 && airBrake.lane > .5, 'airborne steering and brake remain effective');
+const pausedFlightTime = airBrake.flight.elapsed;
+airBrake.hidden = true; airBrake.last = 16; airBrake.loop(1016);
+assert.equal(airBrake.flight.elapsed, pausedFlightTime, 'backgrounding also pauses the transformation');
+airBrake.hidden = false;
+while (airBrake.flight) airBrake.update(1 / 60);
+assert.equal(airBrake.jump, 0); assert.equal(airBrake.flightPose.height, 0);
+assert.equal(airBrake.rampsUsed.filter(Boolean).length, 1, 'a stopped landing cannot retrigger the same ramp');
+airBrake.startState(12345);
+assert(airBrake.flight === null && airBrake.flightPose.deploy === 0 && airBrake.cameraRig.elevation === 0,
+  'restart resets flight, transformation and camera together');
 
 const braking = new context.Main();
 braking.mode = 'advanced';
@@ -264,7 +468,7 @@ braking.update(0.1);
 assert(braking.speed > 0 && braking.speed < 30, 'released brake restores normal throttle without resurrecting boost');
 braking.brake = 2;
 braking.speed = 150;
-braking.progress = 949;
+braking.progress = course.GATES[0].at-course.CAR_DISTANCE-1;
 braking.lane = braking.targetLane = braking.gates[0].lane;
 braking.rampsUsed[0] = true;
 braking.update(1 / 60);
@@ -282,15 +486,15 @@ assert.equal(guidance.gateNotice().direction, Math.sign(guidance.gates[0].lane))
 assert.equal(guidance.gateNotice().positive, false, 'wrong lane shows a directional instruction');
 guidance.lane = guidance.targetLane = guidance.gates[0].lane;
 assert.equal(guidance.gateNotice().positive, true, 'aligned lane gets clear confirmation');
-guidance.progress = 949;
+guidance.progress = course.GATES[0].at-course.CAR_DISTANCE-1;
 guidance.update(1 / 60);
 assert.equal(guidance.gateNotice().title, '加速成功');
 for (let i = 0; i < 100; i++) guidance.update(1 / 60);
 assert.equal(guidance.gateFeedback, null, 'success notice clears automatically');
-guidance.progress = 3300;
+guidance.progress = course.GATES[1].at-course.CAR_DISTANCE-350;
 assert.equal(guidance.gateNotice().direction, Math.sign(guidance.gates[1].lane), 'second gate follows the generated lane');
 guidance.lane = guidance.targetLane = guidance.gates[1].lane === 0 ? 0.7 : 0;
-guidance.progress = 3649;
+guidance.progress = course.GATES[1].at-course.CAR_DISTANCE-1;
 guidance.update(1 / 60);
 assert.equal(guidance.gateNotice().phase, 'miss', 'missing the gate gives truthful feedback');
 guidance.startState();
@@ -343,7 +547,7 @@ for (let i = 0; i < 120; i++) ordinaryBarrier.update(1 / 60);
 assert(ordinaryBarrier.progress - beforePenalty < 130, 'collision loses substantial distance over two seconds');
 
 const blockedPickup = crash('simple', true);
-blockedPickup.progress = 949;
+blockedPickup.progress = course.GATES[0].at-course.CAR_DISTANCE-1;
 blockedPickup.gatesDone[0] = false;
 blockedPickup.lane = blockedPickup.targetLane = blockedPickup.gates[0].lane;
 blockedPickup.collisionRecovery.time = 0.2;

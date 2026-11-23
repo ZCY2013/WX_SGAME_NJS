@@ -1,15 +1,9 @@
 import Main from './main';
 import { screenCanvas, PIXEL_RATIO } from './render';
-import { ThreeWorld, revision } from '../cloud-games/WX_SGAME_NJS/shared/three-world';
-import Platform from '../cloud-games/WX_SGAME_NJS/shared/platform';
-import startRaiden from '../cloud-games/WX_SGAME_NJS/raiden-3d/game';
-import startTerrain from '../cloud-games/WX_SGAME_NJS/terrain-drive/game';
-import DrivePhysics from '../cloud-games/WX_SGAME_NJS/terrain-drive/physics';
+import { HubScreen } from './hub-screen';
 
 export const GAMES = [
   { id: 'race', title: '小小赛车手', subtitle: '穿过隧道，追上风', detail: '水果加速 · 跳台飞跃', color: '#E8763E', background: '#F6DFC5' },
-  { id: 'raiden', title: '零号空域', subtitle: '飞过海岛，守护天空', detail: '摇杆机动 · 自动射击', color: '#226E83', background: '#CBE3E8' },
-  { id: 'terrain', title: '驭境', subtitle: '沿着山路，开往营地', detail: '触屏驾驶 · 自动换挡', color: '#358064', background: '#D9E5D4' },
 ];
 
 function rounded(ctx, x, y, w, h, radius, fill) {
@@ -19,52 +13,9 @@ function rounded(ctx, x, y, w, h, radius, fill) {
   ctx.arcTo(x, y, x + w, y, r);ctx.closePath();ctx.fillStyle = fill;ctx.fill();
 }
 
-// Each game receives its own input/lifecycle callbacks and frame slot. Inactive
-// games cannot keep advancing or respond to another game's touches.
-function cloudSession(kind, screen, renderer) {
-  const hooks = {}, host = {};
-  let first = true, nextFrame;
-  const scopedWx = {
-    createCanvas() { if (first) { first = false; return screen; } return wx.createCanvas(); },
-    getWindowInfo: () => wx.getWindowInfo ? wx.getWindowInfo() : wx.getSystemInfoSync(),
-    getMenuButtonBoundingClientRect: () => wx.getMenuButtonBoundingClientRect?.(),
-    getStorageSync: key => wx.getStorageSync?.(key),
-    setStorageSync: (key,value) => wx.setStorageSync?.(key,value),
-    createInnerAudioContext() {
-      const native = wx.createInnerAudioContext();
-      const wrapper = {};
-      for (const name of ['play', 'pause', 'stop', 'destroy', 'onError']) wrapper[name] = (...args) => native[name]?.(...args);
-      for (const name of ['src', 'loop', 'volume', 'playbackRate', 'obeyMuteSwitch']) Object.defineProperty(wrapper, name, {
-        get: () => native[name],
-        set: value => { native[name] = name === 'src' ? value.replace(/^audio\//, `audio/cloud/${kind}/`) : value; },
-      });
-      return wrapper;
-    },
-    showModal({ content }) { throw new Error(content); },
-    showToast: args => wx.showToast?.(args),
-  };
-  for (const name of ['TouchStart', 'TouchMove', 'TouchEnd', 'TouchCancel', 'Hide', 'Show', 'WindowResize']) {
-    scopedWx['on' + name] = callback => { hooks[name] = callback; };
-  }
-  const platform = Platform.create(kind, { wx: scopedWx, global: host, raf: callback => { nextFrame = callback; return 1; } });
-  platform.renderer = renderer;
-  platform.hasHome = true;
-  if (kind === 'raiden') startRaiden(platform, { ThreeWorld, revision });
-  else startTerrain(platform, DrivePhysics, { ThreeWorld, revision });
-  return {
-    kind, platform, host,
-    frame(time) { const callback = nextFrame; nextFrame = null; callback?.(time); },
-    touch(type, event) { hooks[type]?.(event); },
-    hide() { hooks.Hide?.(); },
-    show() { hooks.Show?.(); },
-    resize() { hooks.WindowResize?.(); },
-    get state() { return (host.raiden || host.terrainDrive).state; },
-  };
-}
-
 export default class GameHub {
   constructor() {
-    this.world = new ThreeWorld(screenCanvas, { background: [1, .973, .91] });
+    this.world = new HubScreen(screenCanvas);
     this.overlay = wx.createCanvas();
     this.ctx = this.overlay.getContext('2d');
     this.sessions = new Map();
@@ -97,7 +48,7 @@ export default class GameHub {
     this.error = '';
     try {
       if (!this.sessions.has(id)) {
-        if (id === 'race') {
+
           const game = new Main({ manual: true, renderer: this.world.renderer });
           this.sessions.set(id, {
             kind: id, game,
@@ -109,7 +60,7 @@ export default class GameHub {
             resize: () => { game.scene.renderer.setPixelRatio(PIXEL_RATIO); game.scene.resize(this.width, this.height); game.steer = game.gas = game.brake = null; },
             get state() { return { mode: game.state, progress: game.progress, elapsed: game.elapsed }; },
           });
-        } else this.sessions.set(id, cloudSession(id, screenCanvas, this.world.renderer));
+
       }
       this.activeId = id;
       this.session.show();
@@ -170,8 +121,6 @@ export default class GameHub {
   }
 
   homeButton() {
-    const home = this.session?.platform?.bounds('home');
-    if (home) return {x:home.x,y:home.y,w:home.width,h:home.height};
     if (this.activeId !== 'race') return null;
     return { x: this.width / 2 - 60, y: this.height - 46, w: 120, h: 36 };
   }
@@ -187,12 +136,12 @@ export default class GameHub {
     const c = this.ctx, w = this.width, h = this.height;
     c.fillStyle = '#FFF8E8'; c.fillRect(0, 0, w, h);
     const compact = h > w, margin = compact || w < 620 ? 20 : 32;
-    this.label('今天，想去哪里玩？', margin, compact ? 40 : 46, compact ? 25 : 30);
-    this.label('选一个世界，开始一段小冒险。', margin, compact ? 74 : 82, 14, '#526B67');
+    this.label('小小赛车手', margin, compact ? 40 : 46, compact ? 25 : 30);
+    this.label('3:00 倒计时 · 陆地、水面与天空', margin, compact ? 74 : 82, 14, '#526B67');
     const gap = 16, y = 112, bottom = 34;
-    const cardWidth = compact ? w - margin * 2 : (w - margin * 2 - gap * 2) / 3;
-    const cardHeight = compact ? Math.min(156, (h - y - bottom - gap * 2) / 3) : h - y - bottom;
-    this.buttons = GAMES.map((game, i) => ({ id: game.id, x: margin + (compact ? 0 : i * (cardWidth + gap)),
+    const cardWidth = compact ? w - margin * 2 : Math.min(440, w - margin * 2);
+    const cardHeight = compact ? Math.min(156, h - y - bottom) : h - y - bottom;
+    this.buttons = GAMES.map((game, i) => ({ id: game.id, x: (w - cardWidth) / 2,
       y: y + (compact ? i * (cardHeight + gap) : 0), w: cardWidth, h: cardHeight }));
     for (let i = 0; i < GAMES.length; i++) {
       const game = GAMES[i], b = this.buttons[i];
@@ -214,7 +163,7 @@ export default class GameHub {
       rounded(c, tx, by, compact ? b.w - visualWidth - 32 : b.w - 32, 28, 10, game.color);
       this.label('开始玩', compact ? tx + (b.w - visualWidth - 32) / 2 : b.x + b.w / 2, by + 14, 13, '#FFFFFF', 'center');
     }
-    this.label(this.error || '随时可以返回大厅，换一个世界。', w / 2, h - 15, 11, this.error ? '#A43C20' : '#526B67', 'center');
+    this.label(this.error || '横屏游玩 · 左右拖动转向', w / 2, h - 15, 11, this.error ? '#A43C20' : '#526B67', 'center');
   }
 
   loop(time) {

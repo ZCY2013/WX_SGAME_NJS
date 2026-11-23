@@ -4,10 +4,20 @@ import RaceScene from './race-scene';
 import VehicleMotion from './vehicle-motion';
 import ObstaclePhysics from './obstacle-physics';
 import CameraRig from './camera-rig';
-import { GATES, FINISH, CAR_DISTANCE, BOOST_SECONDS, RAMPS, WORLD_SCALE, COURSE_ID, STAGES, SPEED, stageAt, clamp } from './track';
+import { GATES, FINISH, CAR_DISTANCE, BOOST_SECONDS, RAMPS, WORLD_SCALE, COURSE_ID, STAGES, SPEED, SUB_ROUTE, LANE_SCALE, RACE_SECONDS, CLOCK_RATE, stageAt, clamp } from './track';
+import { sampleSubmarine } from './submarine-motion';
 import { createRunLayout, newRunSeed } from './run-layout';
+import { sampleFlight, FLIGHT_LANDING_TIME } from './flight-motion';
+import { sampleWaterSection } from './water-motion';
+import { drawWind } from './gentle-wind';
+import { advanceSpeed, approachSpeed } from './speed-control';
+import { FEATURES, newCourseEvents, railPose, railForm, iceGrip, stepCrossings, crossingHit, easeIn } from './course-events';
 
 const ctx = canvas.getContext('2d');
+
+function clockText(seconds) {
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+}
 
 function rect(x, y, w, h, r, color) {
   ctx.fillStyle = color;
@@ -81,16 +91,28 @@ export default class Main {
   startState(seed = newRunSeed(this.seed)) {
     this.seed = seed >>> 0;
     const layout = createRunLayout(this.seed);
+    this.events = newCourseEvents(this.seed);
     this.obstacles = layout.obstacles.map(item => ({ ...item, hit: false }));
     this.gates = layout.gates;
+    this.flights = layout.flights;
+    this.waters = layout.waters;
+    this.waterPose = null;
+    this.dive = null;
+    this.subPose = null;
+    this.recovered = false;
+    this.wheelDistance = 0;
+    this.windPhase = 0;
+    this.flight = null;
+    this.flightPose = sampleFlight(null, 0);
+    this.timedOut = false;
     this.progress = 0;
     this.elapsed = 0;
     this.lane = 0;
     this.targetLane = 0;
     this.speed = this.mode === 'simple' ? SPEED.simple : 0;
     this.motion.reset(this.speed);
-    this.physics.reset(this.obstacles);
-    this.scene.resetLayout(this.obstacles, this.gates);
+    this.physics.reset(this.obstacles, this.waters);
+    this.scene.resetLayout(this.obstacles, this.gates, this.waters);
     this.cameraRig.reset(this);
     this.boost = 0;
     this.bump = 0;
@@ -138,7 +160,7 @@ export default class Main {
         const pedalX = finger.clientX >= w * 0.79 - pad && finger.clientX <= w * 0.97 + pad;
         if (pedalX && finger.clientY >= h * 0.49 - pad && finger.clientY <= h * 0.66 + pad) this.gas = finger.identifier;
         else if (pedalX && finger.clientY >= h * 0.72 - pad && finger.clientY <= h * 0.89 + pad) this.brake = finger.identifier;
-      } else if (!this.steer) {
+      } else if (!this.steer && !this.events.onRail && (!this.dive || this.dive.canSteer)) {
         this.steer = { id: finger.identifier, x: finger.clientX, lane: this.targetLane };
       }
     }
@@ -162,9 +184,10 @@ export default class Main {
     }
   }
 
-  update(dt) {
+  update(dt, clockDelta = dt) {
     if (this.state !== 'race') return;
-    this.elapsed += dt;
+    dt = Math.min(dt, Math.max(0, RACE_SECONDS - this.elapsed));
+    this.elapsed = Math.min(RACE_SECONDS, this.elapsed + clockDelta);
     if (this.gateFeedback) {
       this.gateFeedback.time -= dt;
       if (this.gateFeedback.time <= 0) this.gateFeedback = null;
@@ -174,63 +197,90 @@ export default class Main {
       this.boost = 0;
       if (this.collisionRecovery.time < 0.000001) this.collisionRecovery = null;
     }
-    if (this.mode === 'simple') {
-      const target = this.boost > 0 ? SPEED.simpleBoost : SPEED.simple;
-      this.speed += (target - this.speed) * Math.min(1, dt * 2.8);
-    } else {
-      if (this.brake !== null) {
-        this.boost = 0;
-        this.speed = Math.max(0, this.speed - 300 * dt);
-      } else {
-        this.speed += (this.gas !== null ? 150 : -48) * dt;
-        this.speed = clamp(this.speed, 0, this.boost > 0 ? SPEED.boost : SPEED.advanced);
-        if (this.boost > 0) this.speed = Math.max(this.speed, 245);
+    const previousWorld = this.progress + CAR_DISTANCE;
+    if (!this.dive) {
+      let forwardScale=1;
+      if(this.events.onRail){
+        const {start,end}=FEATURES.mine;
+        const boost=easeIn((previousWorld-start)/70)*easeIn((end-previousWorld)/155);
+        const target=this.events.railPace+(285-this.events.railPace)*boost;
+        this.speed=approachSpeed(this.speed,target,190,235,dt);
+        forwardScale=1/this.events.railPose.stretch;
+      }else{
+        this.speed = advanceSpeed(this, dt);
+        this.motion.update(this, dt);
+        forwardScale+=.12*iceGrip(previousWorld,this.lane);
       }
+      this.progress += this.speed * dt * forwardScale;
+      this.wheelDistance += this.speed * dt * WORLD_SCALE;
+      const trigger = SUB_ROUTE.entrance - 7;
+      if (!this.flightPose.airborne && previousWorld < trigger && this.progress + CAR_DISTANCE >= trigger
+        && Math.abs(this.lane - SUB_ROUTE.lane)*LANE_SCALE <= SUB_ROUTE.halfWidth - .9) {
+        const overshoot = this.progress + CAR_DISTANCE - trigger;
+        this.wheelDistance -= overshoot * WORLD_SCALE;
+        this.dive = { time: overshoot / this.speed, start: trigger, lane: this.lane, speed: this.speed };
+        this.targetLane=SUB_ROUTE.lane;
+        this.steer = null;
+        this.boost = 0;
+        this.motion.reset(this.speed);
+      }
+    } else {
+      this.dive.time += dt;
     }
-    if (this.collisionRecovery) {
-      const recovery = this.collisionRecovery;
-      const restored = 1 - recovery.time / recovery.duration;
-      // Power returns gradually: an impact cannot be erased by auto throttle.
-      const speedLimit = recovery.initialSpeed + (SPEED.simple - recovery.initialSpeed) * restored * restored;
-      this.speed = Math.min(this.speed, speedLimit);
-    }
+    if (this.dive) this.updateSubmarine(dt);
     this.boost = Math.max(0, this.boost - dt);
     this.bump = Math.max(0, this.bump - dt);
-    this.motion.update(this, dt);
-    this.progress += this.speed * dt;
-    RAMPS.forEach((at, index) => {
+    const world = this.progress + CAR_DISTANCE;
+    this.updateRail(previousWorld,world);
+    stepCrossings(this.events,previousWorld,world,dt);
+    const water = this.waters.find(slot => world >= slot.start && world < slot.end);
+    this.waterPose = water ? sampleWaterSection(water, world, this.elapsed) : null;
+    this.windPhase += dt * (.32 + .38 * clamp((this.speed - 85) / 200, 0, 1));
+    let flightDelta = dt;
+    this.flights.forEach((recipe, index) => {
+      const { at } = recipe;
       if (!this.rampsUsed[index] && this.progress + CAR_DISTANCE >= at) {
         this.rampsUsed[index] = true;
-        this.jump = 1.15;
-        if (!this.collisionRecovery && (this.mode !== 'advanced' || this.brake === null)) this.speed = Math.max(this.speed, 210);
-        this.music.playCue();
+        if (previousWorld <= at && (!this.flight || this.flight.elapsed >= this.flight.recipe.duration)) {
+          // Only the part of this frame beyond the ramp counts as airborne time.
+          flightDelta = (this.progress + CAR_DISTANCE - at) / Math.max(this.speed, 1);
+          this.flight = { recipe, elapsed: 0 };
+          this.music.playCue();
+        }
       }
     });
-    const wasJumping = this.jump > 0;
-    this.jump = Math.max(0, this.jump - dt);
-    if (wasJumping && this.jump === 0) {
-      this.motion.land();
-      this.music.playCue();
+    if (this.flight) {
+      const wasAirborne = this.flight.elapsed < this.flight.recipe.duration;
+      this.flight.elapsed += flightDelta;
+      this.jump = Math.max(0, this.flight.recipe.duration - this.flight.elapsed);
+      this.flightPose = sampleFlight(this.flight.recipe, this.flight.elapsed, this.speed * WORLD_SCALE);
+      if (wasAirborne && !this.flightPose.airborne) {
+        this.motion.land();
+        this.music.playCue();
+      }
+      if (this.flight.elapsed >= this.flight.recipe.duration + FLIGHT_LANDING_TIME) {
+        this.flight = null;
+        this.flightPose = sampleFlight(null, 0);
+      }
+    } else {
+      this.jump = 0;
+      this.flightPose = sampleFlight(null, 0);
     }
     for (const [index, item] of this.obstacles.entries()) {
-      if (!item.hit && this.jump === 0 && Math.abs(this.progress + CAR_DISTANCE - item.at) < 20 && Math.abs(this.lane - item.lane) < (item.big ? 0.32 : 0.27)) {
+      if (!this.dive && !this.events.onRail && !item.hit && this.jump === 0 && Math.abs(this.progress + CAR_DISTANCE - item.at) < 20 && Math.abs(this.lane - item.lane) < (item.big ? 0.32 : 0.27)) {
         item.hit = true;
-        this.collisions++;
-        this.bump = 0.45;
         this.physics.hit(index, this.lane, this.speed);
-        this.motion.impact(this.lane >= item.lane ? 1 : -1, this.speed);
-        const impactSpeed = this.speed;
-        this.speed = Math.min(this.speed * (item.big ? 0.18 : 0.30), item.big ? 40 : 65);
-        const duration = item.big ? 2.6 : 1.8;
-        this.collisionRecovery = { time: duration, duration, initialSpeed: this.speed, heavy: Boolean(item.big),
-          loss: impactSpeed > 0 ? Math.round((1 - this.speed / impactSpeed) * 100) : 0,
-          cancelledBoost: this.boost > 0 };
-        this.boost = 0;
-        this.gateFeedback = null;
-        this.music.playImpact();
-        if (wx.vibrateShort) wx.vibrateShort({ type: 'light' });
+        this.applyImpact(item.big,item.lane);
       }
     }
+    if(!this.dive && !this.flightPose.airborne){
+      const hit=crossingHit(this.events,this.lane,world,this.elapsed,this.waterPose?.boat);
+      if(hit && !this.events.hits.has(hit.id)){
+        this.events.hits.add(hit.id);
+        this.applyImpact(hit.heavy,hit.x/LANE_SCALE,hit.name);
+      }
+    }
+    this.physics.setHatch(this.subPose?.hatchOpen || 0);
     this.physics.update(dt);
     this.gates.forEach((gate, index) => {
       if (!this.gatesDone[index] && this.progress + CAR_DISTANCE >= gate.at) {
@@ -243,23 +293,98 @@ export default class Main {
           this.fruitHits++;
           if (!blockedBy) {
             this.boost = BOOST_SECONDS;
-            this.speed = Math.max(this.speed, 250);
           }
           this.music.playCue();
         }
       }
     });
-    if (this.progress + CAR_DISTANCE >= FINISH) {
-      this.progress = FINISH;
+    if (this.progress + CAR_DISTANCE >= FINISH || this.elapsed >= RACE_SECONDS) {
+      this.timedOut = this.progress + CAR_DISTANCE < FINISH;
+      if (!this.timedOut) this.progress = FINISH;
       this.state = 'finish';
       const key = `raceBest_${COURSE_ID}_${this.mode}`;
       const previous = wx.getStorageSync(key);
       this.best = typeof previous === 'number' && previous > 0 ? Math.min(previous, this.elapsed) : this.elapsed;
-      if (this.best === this.elapsed) wx.setStorageSync(key, this.elapsed);
+      if (!this.timedOut && this.best === this.elapsed) wx.setStorageSync(key, this.elapsed);
       this.music.stop();
       this.music.playCue();
     }
     this.cameraRig.update(this, dt);
+  }
+
+  applyImpact(heavy,lane,label) {
+    const impactSpeed=this.speed;
+    this.collisions++;
+    this.bump=.45;
+    this.motion.impact(this.lane>=lane?1:-1,this.speed);
+    this.speed=Math.min(this.speed*(heavy ? .18 : .30),heavy ? 40 : 65);
+    const duration=heavy?2.6:1.8;
+    this.collisionRecovery={time:duration,duration,initialSpeed:this.speed,heavy:Boolean(heavy),label,
+      loss:impactSpeed>0?Math.round((1-this.speed/impactSpeed)*100):0,cancelledBoost:this.boost>0};
+    this.boost=0;
+    this.gateFeedback=null;
+    this.music.playImpact();
+    if(wx.vibrateShort) wx.vibrateShort({type:'light'});
+  }
+
+  updateRail(before,world) {
+    const mine=FEATURES.mine, events=this.events;
+    if(before<mine.start && world>=mine.start && !this.dive && !this.flightPose.airborne
+      && Math.abs(this.lane-mine.lane)<.20){
+      events.onRail=true;
+      events.entryLane=this.lane;
+      events.railPace=clamp(this.speed,115,205);
+      this.motion.reset(this.speed);
+      this.steer=null;
+      this.music.playRail();
+    }
+    if(!events.onRail) return;
+    const align=easeIn((world-mine.start)/32);
+    const pose=railPose(world);
+    events.railPose=pose;
+    this.lane=this.targetLane=events.entryLane+(pose.lane-events.entryLane)*align;
+    events.railBlend=railForm(world);
+    if(world>=mine.end){
+      events.onRail=false;
+      events.railPose=null;
+      this.motion.reset(this.speed);
+    }
+  }
+
+  updateSubmarine(dt) {
+    const dive = this.dive;
+    // Keep some entry momentum as the wheels lose contact inside the opening.
+    const coast = .12;
+    const u = clamp(dive.time / coast, 0, 1);
+    const drift = dive.speed * coast * .5;
+    const rate = 2.55;
+    const pose = sampleSubmarine(dive.time * rate, dive.start + drift, SUB_ROUTE.outlet, SUB_ROUTE.landing, SUB_ROUTE.cruiseStretch);
+    this.speed = pose.speed * rate + dive.speed * (1-u);
+    this.progress = pose.progress - drift*(1-u)*(1-u) - CAR_DISTANCE;
+    const align = clamp(dive.time / .8, 0, 1);
+    const age=pose.phaseAge, world=this.progress+CAR_DISTANCE;
+    dive.canSteer=age<5.85;
+    if(age>=1.65 && dive.canSteer){
+      this.lane+=(this.targetLane-this.lane)*(1-Math.exp(-7*dt));
+      if(!this.events.jetUsed && Math.abs(world-FEATURES.jet)<24 && Math.abs(this.lane-.22)<.17){
+        this.events.jetUsed=true;
+        const next=clamp(this.targetLane-.50,-.82,.82);
+        if(this.steer) this.steer.lane+=next-this.targetLane;
+        this.targetLane=next;
+        pose.label='借喷流横移';
+      } else pose.label='潜航 · 拖动接近或绕开气泡柱';
+      dive.returnLane=this.lane;
+    }else if(age>=5.85){
+      const home=easeIn((age-5.85)/1.4);
+      this.lane=this.targetLane=(dive.returnLane??SUB_ROUTE.lane)*(1-home)+SUB_ROUTE.lane*home;
+      this.steer=null;
+    }else this.lane=dive.lane+(SUB_ROUTE.lane-dive.lane)*align*align*(3-2*align);
+    this.subPose = pose;
+    if (pose.done) {
+      this.dive = this.subPose = null;
+      this.recovered = true;
+      this.motion.reset(0);
+    }
   }
 
   upcomingGate() {
@@ -277,7 +402,7 @@ export default class Main {
     if (this.collisionRecovery) {
       const recovery = this.collisionRecovery;
       return { phase: 'collision', direction: 0, positive: false,
-        title: `${recovery.heavy ? '重撞路障' : '碰撞减速'}${recovery.cancelledBoost ? ' · 加速中断' : ''}`,
+        title: `${recovery.label || (recovery.heavy ? '重撞路障' : '碰撞减速')}${recovery.cancelledBoost ? ' · 加速中断' : ''}`,
         detail: `速度 -${recovery.loss}% · 恢复 ${recovery.time.toFixed(1)} s` };
     }
     if (this.gateFeedback) {
@@ -351,6 +476,10 @@ export default class Main {
   hud() {
     const w = canvas.width;
     const h = canvas.height;
+    if (this.state === 'race') {
+      const boost = clamp(Math.min((BOOST_SECONDS - this.boost) / .25, this.boost / .35), 0, 1);
+      drawWind(ctx, w, h, this.windPhase, this.speed, boost, true,this.events.windOffset/.42);
+    }
     const progressWidth = clamp(w * 0.3, 162, 260);
     panel(12, 12, progressWidth, 42, 14, '#24597ddd', '#173c61dd');
     text(`赛段 ${this.currentStage().number}/${STAGES.length}`, 24, 27, 15, '#fff', 'left');
@@ -358,9 +487,15 @@ export default class Main {
     rect(24, 40, progressWidth - 24, 5, 3, '#ffffff66');
     rect(24, 40, (progressWidth - 24) * this.progress / FINISH, 5, 3, '#ffda65');
     panel(w - 106, 12, 94, 42, 14, '#24597ddd', '#173c61dd');
-    const seconds = Math.floor(this.elapsed);
-    text(`${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`, w - 59, 33, 21, '#fff6d8');
+    const seconds = Math.ceil((RACE_SECONDS - this.elapsed) * CLOCK_RATE);
+    text(clockText(seconds), w - 59, 33, 21, '#fff6d8');
     this.dashboard();
+    const status=this.trackHint();
+    if(status){
+      const width=Math.min(252,w*.5);
+      panel(w/2-width/2,65,width,27,12,'#ddffffed','#a3d6d9ed');
+      text(status,w/2,79,13,'#205361');
+    }
     const notice = this.gateNotice();
     if (notice) {
       const availableWidth = w - progressWidth - 142;
@@ -380,10 +515,26 @@ export default class Main {
       text('油门', w * 0.88, h * 0.575, 21);
       panel(w * 0.79, h * 0.72, w * 0.18, h * 0.17, 18, this.brake !== null ? '#ffc297' : '#f49476', '#d9635d');
       text('刹车', w * 0.88, h * 0.805, 21);
-    } else {
+    } else if (!this.events.onRail && (!this.dive || this.dive.canSteer)) {
       panel(14, h - 49, 152, 34, 16, '#24597dbb', '#173c61bb');
       text('← 左右拖动 →', 90, h - 32, 15);
     }
+  }
+
+  trackHint() {
+    const world=this.progress+CAR_DISTANCE;
+    if(this.subPose) return this.subPose.label;
+    if(this.events.onRail) return this.events.railPose.height>.25?'矿车 · 螺旋穿越':'矿车 · 自动牵引';
+    if(world>SUB_ROUTE.entrance-320 && world<SUB_ROUTE.entrance && !this.flightPose.airborne) return '右侧方格洞 · 驶入潜水或绕行';
+    if(world>FEATURES.mine.start-200 && world<FEATURES.mine.start) return '左侧接轨变矿车 · 中右侧走公路';
+    if(world>FEATURES.rock-245 && world<FEATURES.rock+18) return '山坡落石 · 避开地面阴影';
+    if(this.flightPose.airborne && world>FEATURES.wind.start-60 && world<FEATURES.wind.end)
+      return this.events.windSide>0?'侧风向右 → 向左修正':'侧风向左 ← 向右修正';
+    if(world>FEATURES.truck-330 && world<FEATURES.truck+24 && this.events.truckTime<4.2) return '运木车横穿 · 从红布车尾绕过';
+    if(this.waterPose && world>FEATURES.log-160 && world<FEATURES.log+20) return '水面浮木 · 绕过旋转的木头';
+    if(world>FEATURES.ice.start-130 && world<FEATURES.ice.end) return '右侧冰面近路 · 提前收方向';
+    if(this.flight) return `${this.flightPose.label} · ${this.flightPose.airTime.toFixed(1)}s`;
+    return this.waterPose?.label;
   }
 
   overlay() {
@@ -393,7 +544,7 @@ export default class Main {
     panel(w * 0.22, h * 0.07, w * 0.56, h * 0.86, 24, '#3675a8', '#1c446f');
     if (this.state === 'menu') {
       text('★  小小赛车手  ★', w / 2, h * 0.21, 39, '#fff4cc');
-      text(`${STAGES.length} 个赛段 · 完整一局 3 分钟以上`, w / 2, h * 0.35, Math.min(18, w * 0.027), '#d5f5ff');
+      text(`${STAGES.length} 个赛段 · 倒计时 ${clockText(RACE_SECONDS * CLOCK_RATE)}`, w / 2, h * 0.35, Math.min(18, w * 0.027), '#d5f5ff');
       panel(w * 0.3, h * 0.48, w * 0.4, h * 0.16, 20, '#ffe891', '#ffc34e');
       text('简单模式', w / 2, h * 0.535, 22, '#493b35');
       text('左右驾驶 · 自动加速', w / 2, h * 0.60, 14, '#6b563a');
@@ -401,12 +552,12 @@ export default class Main {
       text('复杂模式', w / 2, h * 0.765, 22, '#244c4a');
       text('左右驾驶 · 油门 · 刹车', w / 2, h * 0.83, 14, '#386a61');
     } else {
-      text('★  到达终点！  ★', w / 2, h * 0.20, 36, '#fff4cc');
-      const seconds = Math.floor(this.elapsed);
-      const best = Math.floor(this.best || this.elapsed);
-      text(`完成时间  ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`, w / 2, h * 0.34, 21, '#fff1b7');
+      text(this.timedOut ? '时间到！' : '★  到达终点！  ★', w / 2, h * 0.20, 36, '#fff4cc');
+      const seconds = Math.floor(this.elapsed * CLOCK_RATE);
+      const best = Math.floor((this.best || this.elapsed) * CLOCK_RATE);
+      text(`比赛用时  ${clockText(seconds)}`, w / 2, h * 0.34, 21, '#fff1b7');
       text(`水果命中  ${this.fruitHits} / ${GATES.length}       碰撞  ${this.collisions}`, w / 2, h * 0.46, 19, '#e4f9ff');
-      text(`本模式最佳  ${Math.floor(best / 60)}:${String(best % 60).padStart(2, '0')}`, w / 2, h * 0.58, 19, '#e4f9ff');
+      text(this.timedOut ? `完成进度  ${Math.floor(this.progress / FINISH * 100)}%` : `本模式最佳  ${clockText(best)}`, w / 2, h * 0.58, 19, '#e4f9ff');
       panel(w * 0.25, h * 0.72, w * 0.24, Math.max(48, h * 0.16), 18, '#ffe891', '#ffc34e');
       text('再玩一次', w * 0.37, h * 0.80, 19, '#4b3a35');
       panel(w * 0.51, h * 0.72, w * 0.24, Math.max(48, h * 0.16), 18, '#79b9d5', '#4e91b9');
@@ -415,10 +566,11 @@ export default class Main {
   }
 
   loop(time) {
-    const dt = this.last ? clamp((time - this.last) / 1000, 0, 0.05) : 0;
+    const clockDelta = this.last ? Math.max(0, (time - this.last) / 1000) : 0;
+    const dt = Math.min(clockDelta, .05);
     this.last = time;
     if (!this.hidden) {
-      this.update(dt);
+      this.update(dt, clockDelta);
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       this.hud();
       if (this.state !== 'race') this.overlay();

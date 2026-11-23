@@ -7,6 +7,7 @@ export default class Music {
   bgmAudio = wx.createInnerAudioContext();
   shootAudio = wx.createInnerAudioContext();
   boomAudio = wx.createInnerAudioContext();
+  railAudio = wx.createInnerAudioContext();
 
   constructor() {
     if (instance) return instance;
@@ -21,6 +22,8 @@ export default class Music {
     this.shootAudio.src = 'audio/bullet.mp3';
     this.boomAudio.volume = 0.25;
     this.boomAudio.src = 'audio/boom.mp3';
+    this.railAudio.src='audio/rail.wav';
+    this.railAudio.volume=.42;
   }
 
   start() {
@@ -39,5 +42,10 @@ export default class Music {
   playImpact() {
     this.boomAudio.currentTime = 0;
     this.boomAudio.play();
+  }
+
+  playRail() {
+    this.railAudio.currentTime=0;
+    this.railAudio.play();
   }
 }
