@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f4efe5">
+  <title>山路玻璃车</title>
+  <link rel="stylesheet" href="../style.css">
+  <script src="../demo.js" defer></script>
+</head>
+<body data-mode="cargo">
+  <main class="game">
+    <header class="top">
+      <div><p class="type">重载运输</p><h1>山路玻璃车</h1></div>
+      <div class="gauges"><div><span>车上货箱</span><strong id="primary">3 / 3</strong></div><div><span>车速</span><strong id="secondary">0</strong></div></div>
+    </header>
+    <section class="stage" aria-label="山路货运赛道">
+      <canvas id="board" aria-label="重载运输驾驶画面"></canvas>
+      <p id="notice" class="notice" role="status">通过弯道，把至少两箱货送到卸货区。</p>
+      <button id="reset" class="reset" type="button">重开</button>
+      <div id="result" class="result" hidden>
+        <div class="card"><h2 id="result-title"></h2><p id="result-detail"></p><button id="retry" type="button">再开一次</button></div>
+      </div>
+    </section>
+    <footer class="controls">
+      <div class="steering"><span class="steering-track"></span>横拖转向</div>
+      <div class="pedals" role="group" aria-label="驾驶控制">
+        <button data-control="reverse" type="button">倒车</button><button data-control="gas" type="button">油门</button>
+      </div>
+    </footer>
+  </main>
+</body>
+</html>

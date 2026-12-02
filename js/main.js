@@ -51,11 +51,11 @@ function text(value, x, y, size, color = '#fff', align = 'center') {
 }
 
 export default class Main {
-  constructor({ manual = false, renderer } = {}) {
+  constructor({ manual = false, renderer, audioBase = '' } = {}) {
     this.manual = manual;
     this.state = 'menu';
     this.mode = 'simple';
-    this.music = new Music();
+    this.music = new Music(audioBase);
     this.scene = new RaceScene({ renderer });
     this.motion = new VehicleMotion();
     this.physics = new ObstaclePhysics();

@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f4efe5">
+  <title>碰碰车擂台</title>
+  <link rel="stylesheet" href="../style.css">
+  <script src="../demo.js" defer></script>
+</head>
+<body data-mode="arena">
+  <main class="game">
+    <header class="top">
+      <div><p class="type">碰撞竞技</p><h1>碰碰车擂台</h1></div>
+      <div class="gauges"><div><span>淘汰对手</span><strong id="primary">0 / 2</strong></div><div><span>冲刺</span><strong id="secondary">就绪</strong></div></div>
+    </header>
+    <section class="stage" aria-label="碰碰车圆形擂台">
+      <canvas id="board" aria-label="碰碰车擂台驾驶画面"></canvas>
+      <p id="notice" class="notice" role="status">金色是你。对准对手后冲刺，把它撞出擂台。</p>
+      <span id="edge-guard" class="edge-guard">护边 1 次</span>
+      <button id="reset" class="reset" type="button">重开</button>
+      <div id="result" class="result" hidden>
+        <div class="card"><h2 id="result-title"></h2><p id="result-detail"></p><button id="retry" type="button">再开一次</button></div>
+      </div>
+    </section>
+    <footer class="controls">
+      <div class="steering"><span class="steering-track"></span>横拖转向</div>
+      <div class="pedals" role="group" aria-label="驾驶控制">
+        <button data-control="boost" type="button">冲刺</button>
+        <button data-control="reverse" type="button">倒车</button><button data-control="gas" type="button">油门</button>
+      </div>
+    </footer>
+  </main>
+</body>
+</html>

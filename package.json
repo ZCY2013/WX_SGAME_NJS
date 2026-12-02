@@ -1,13 +1,22 @@
 {
   "private": true,
   "scripts": {
+    "prestart": "npm run build:cold-smoke",
     "start": "node tools/serve.cjs",
-    "build": "node tools/build.cjs",
+    "build": "node tools/build.cjs && npm run build:cold-smoke",
+    "build:cold-smoke": "node web/cold-smoke/build.js",
     "demo:flight": "node tools/build-flight-demo.cjs",
     "demo:water": "node tools/build-water-demo.cjs",
+    "demo:magnet": "esbuild web/magnet-demo/main.js --bundle --minify --target=es2018 --legal-comments=eof --outfile=web/magnet-demo/demo.js",
+    "demo:pinball": "esbuild web/pinball-demo/main.js --bundle --minify --target=es2018 --legal-comments=eof --outfile=web/pinball-demo/demo.js",
+    "demo:gravity": "esbuild web/gravity-demo/main.js --bundle --minify --target=es2018 --legal-comments=eof --outfile=web/gravity-demo/demo.js",
+    "demo:driving": "esbuild web/driving-demos/main.js --bundle --minify --target=es2018 --legal-comments=eof --outfile=web/driving-demos/demo.js",
     "test": "node tests/prototype.test.cjs",
     "test:webgl": "node tests/renderer.browser.cjs",
+    "pretest:hub": "npm run build:cold-smoke",
     "test:hub": "node tests/hub.browser.cjs",
+    "test:wasteland": "node tests/wasteland-weapons.test.cjs && node tests/wasteland.browser.cjs",
+    "test:ski": "node tests/ski.browser.cjs",
     "demo:submarine": "esbuild web/submarine-demo/main.js --bundle --minify --target=es2018 --outfile=web/submarine-demo/demo.js"
   },
   "devDependencies": {

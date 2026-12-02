@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#161b2d">
+  <title>弹球拆塔</title>
+  <link rel="stylesheet" href="./style.css">
+  <script defer src="./demo.js"></script>
+</head>
+<body>
+  <main class="game">
+    <header class="header">
+      <h1>弹球拆塔</h1>
+      <div class="stats" aria-label="本局成绩">
+        <div><span>已撞倒</span><strong><output id="score">0</output><small> / 18</small></strong></div>
+        <div><span>剩余弹球</span><strong><output id="shots">3</output></strong></div>
+      </div>
+    </header>
+    <section class="arena" aria-label="弹球台">
+      <canvas id="board" tabindex="0" aria-label="按住拖动后松手发射。键盘可用左右方向键瞄准，空格键发射。"></canvas>
+      <p id="notice" class="notice" role="status">按住弹球向后拉，松手发射。</p>
+      <div class="result" id="result" hidden>
+        <div class="card">
+          <h2 id="result-title"></h2>
+          <p id="result-detail"></p>
+          <button id="retry" type="button">再玩一局</button>
+        </div>
+      </div>
+    </section>
+    <footer class="controls">
+      <div class="tips">
+        <p><i></i>击中粉色弹簧芯，弹开周围积木。</p>
+        <p class="keys">方向键瞄准 · 空格发射</p>
+      </div>
+      <button id="reset" type="button">重新摆塔</button>
+    </footer>
+  </main>
+</body>
+</html>

@@ -35,7 +35,7 @@ const shim = `
       return canvas;
     },
     getWindowInfo: () => ({ windowWidth: innerWidth, windowHeight: innerHeight, pixelRatio: location.search.includes('dpr2') ? 2 : 1 }),
-    createInnerAudioContext: () => ({ play() {}, pause() {} }),
+    createInnerAudioContext: () => ({ play() {}, pause() {}, stop() {} }),
     getStorageSync: key => JSON.parse(localStorage.getItem(key) || 'null'),
     setStorageSync: (key, value) => localStorage.setItem(key, JSON.stringify(value)),
     onTouchStart: f => hooks.start = f, onTouchMove: f => hooks.move = f,

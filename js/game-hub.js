@@ -1,17 +1,16 @@
-import Main from './main';
+import { contains } from './driving-input';
+import { rounded } from './hub-drawing';
 import { screenCanvas, PIXEL_RATIO } from './render';
 import { HubScreen } from './hub-screen';
 
 export const GAMES = [
   { id: 'race', title: '小小赛车手', subtitle: '穿过隧道，追上风', detail: '水果加速 · 跳台飞跃', color: '#E8763E', background: '#F6DFC5' },
+  { id: 'cargo', title: '山路玻璃车', detail: '重载运输 · 稳住货箱', color: '#3A8069', background: '#DCE5CA' },
+  { id: 'parking', title: '倒车入港', detail: '精准操控 · 挂车入位', color: '#38788F', background: '#DCE7F0' },
+  { id: 'arena', title: '碰碰车擂台', detail: '碰撞竞技 · 冲刺出招', color: '#A54A6E', background: '#E2D7ED' },
+  { id: 'wasteland', title: '黄沙旧道', detail: '单车守线 · 武器三选一', color: '#996024', background: '#EBC499', cover: 'wasteland.jpg' },
+  { id: 'ski', title: '雪迹', detail: '自由滑雪 · 高山刻滑', color: '#35667E', background: '#C9E1ED', cover: 'ski.jpg' },
 ];
-
-function rounded(ctx, x, y, w, h, radius, fill) {
-  const r = Math.min(radius, w / 2, h / 2);
-  ctx.beginPath();ctx.moveTo(x + r, y);ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);ctx.arcTo(x, y + h, x, y, r);
-  ctx.arcTo(x, y, x + w, y, r);ctx.closePath();ctx.fillStyle = fill;ctx.fill();
-}
 
 export default class GameHub {
   constructor() {
@@ -19,6 +18,7 @@ export default class GameHub {
     this.overlay = wx.createCanvas();
     this.ctx = this.overlay.getContext('2d');
     this.sessions = new Map();
+    this.downloads = new Map();
     this.activeId = null;
     this.hidden = false;
     this.error = '';
@@ -28,13 +28,16 @@ export default class GameHub {
     if (wx.createImage) for (const game of GAMES) {
       const image = wx.createImage();
       image.onload = () => this.covers.set(game.id, image);
-      image.src = `assets/hub/${game.id}.png`;
+      image.src = 'assets/hub/' + (game.cover || game.id + '.png');
     }
     this.resize();
     for (const name of ['TouchStart', 'TouchMove', 'TouchEnd', 'TouchCancel']) wx['on' + name](event => this.touch(name, event));
     wx.onHide(() => { this.hidden = true; this.session?.hide(); this.returnTouches.clear(); });
     wx.onShow(() => { this.hidden = false; this.session?.show(); this.resize(); });
     wx.onWindowResize?.(() => this.resize());
+    wx.onMemoryWarning?.(() => {
+      if (this.activeId !== 'ski' && !this.loading) this.releaseSki();
+    });
     GameGlobal.gameHub = this;
     requestAnimationFrame(time => this.loop(time));
   }
@@ -42,43 +45,134 @@ export default class GameHub {
   get session() { return this.sessions.get(this.activeId); }
 
   launch(id) {
-    if (!GAMES.some(game => game.id === id)) return;
+    const card = GAMES.find(game => game.id === id);
+    if (this.loading || !card) return;
     this.session?.hide();
     this.returnTouches.clear();
     this.error = '';
-    try {
-      if (!this.sessions.has(id)) {
+    if (id === 'wasteland') return this.launchWasteland();
+    if (id === 'ski') return this.launchSki();
+    return this.launchVehicle(card);
+  }
 
-          const game = new Main({ manual: true, renderer: this.world.renderer });
-          this.sessions.set(id, {
-            kind: id, game,
-            frame: time => game.loop(time),
-            touch: (type, event) => ({ TouchStart: e => game.touchStart(e), TouchMove: e => game.touchMove(e),
-              TouchEnd: e => game.touchEnd(e), TouchCancel: e => game.touchEnd(e) })[type](event),
-            hide() { game.hidden = true; game.steer = game.gas = game.brake = null; game.music.stop(); },
-            show() { game.hidden = false; game.last = 0; if (game.state === 'race') game.music.start(); },
-            resize: () => { game.scene.renderer.setPixelRatio(PIXEL_RATIO); game.scene.resize(this.width, this.height); game.steer = game.gas = game.brake = null; },
-            get state() { return { mode: game.state, progress: game.progress, elapsed: game.elapsed }; },
+  async loadPackage(name, pending) {
+    if (!GameGlobal[name]) {
+      if (!this.downloads.has(name)) {
+        const download = new Promise((resolve, reject) => {
+          const task = wx.loadSubpackage({ name, success: resolve, fail: reject });
+          task?.onProgressUpdate?.(info => {
+            if (this.loading?.name === name) this.loading.progress = info.progress;
           });
-
+        });
+        this.downloads.set(name, download.finally(() => this.downloads.delete(name)));
       }
-      this.activeId = id;
-      this.session.show();
+      await this.downloads.get(name);
+    }
+    if (!GameGlobal[name]?.createSession) throw new Error('游戏分包缺少入口 ' + name);
+    pending.progress = 100;
+    return this.loading === pending;
+  }
+
+  async launchVehicle(card) {
+    const pending = { name: card.id, title: card.title, progress: 0 };
+    this.loading = pending;
+    try {
+      if (!await this.loadPackage(card.id, pending)) return;
+      let session = this.sessions.get(card.id);
+      if (!session) {
+        session = GameGlobal[card.id].createSession(this.world.renderer);
+        this.sessions.set(card.id, session);
+      }
+      this.activeCard = card;
+      this.activeId = card.id;
+      session.selectLevels?.();
+      if (this.hidden) session.hide(); else session.show();
       this.resize();
-    } catch (error) { this.fail(error); }
+      this.loading = null;
+    } catch (error) {
+      if (this.loading === pending) this.fail(error);
+    }
+  }
+
+  async launchWasteland() {
+    const pending = { name: 'wasteland', progress: 0 };
+    this.loading = pending;
+    try {
+      if (!await this.loadPackage('wasteland', pending)) return;
+      let session = this.sessions.get('wasteland');
+      if (!session) {
+        session = await GameGlobal.wasteland.createSession({
+          ctx: this.ctx, image: () => wx.createImage(), base: 'wasteland/',
+          rotateLandscape: true, home: () => this.home(),
+          sound: name => {
+            if (!this.defenseAudio) this.defenseAudio = wx.createInnerAudioContext();
+            this.defenseAudio.stop(); this.defenseAudio.volume = .22;
+            this.defenseAudio.src = 'wasteland/' + name + '.wav'; this.defenseAudio.play();
+          },
+          silence: () => this.defenseAudio?.stop(),
+          insets: () => {
+            const info = wx.getWindowInfo ? wx.getWindowInfo() : wx.getSystemInfoSync();
+            const menu = wx.getMenuButtonBoundingClientRect?.();
+            return { top: Math.max(info.safeArea?.top || 0, menu?.bottom || 0),
+              bottom: Math.max(0, info.windowHeight - (info.safeArea?.bottom || info.windowHeight)) };
+          },
+        });
+        if (this.loading !== pending) return;
+        this.sessions.set('wasteland', session);
+      } else session.reset();
+      this.loading = null;
+      this.activeId = 'wasteland';
+      wx.setDeviceOrientation?.({ value: 'portrait', complete: () => this.resize() });
+      this.resize();
+    } catch (err) { if (this.loading === pending) this.fail(err); }
+  }
+
+  async launchSki() {
+    const pending = { name: 'ski', title: '雪迹', progress: 0, stage: '' };
+    this.loading = pending;
+    const cancelled = () => this.loading !== pending;
+    try {
+      if (!await this.loadPackage('ski', pending)) return;
+      let session = this.sessions.get('ski');
+      if (!session) {
+        session = await GameGlobal.ski.createSession({ ctx: this.ctx, cancelled,
+          progress: (fraction, label) => { if (label) pending.stage = label + ' ' + Math.round(fraction * 100) + '%'; },
+        });
+        if (cancelled()) { session.dispose(); return; }
+        this.sessions.set('ski', session);
+      } else session.reset();
+      this.activeId = 'ski'; this.loading = null;
+      if (this.hidden) session.hide(); else session.show();
+      this.resize();
+    } catch (err) {
+      if (!cancelled()) {
+        this.fail(err);
+        if (/WebGL2/i.test(err?.message || '')) this.error = '此设备暂不支持雪迹所需的 WebGL2。';
+      }
+    }
   }
 
   home() {
+    this.loading = null;
+    const wasDefense = this.activeId === 'wasteland';
     this.session?.hide();
     this.activeId = null;
+    if (wasDefense) wx.setDeviceOrientation?.({ value: 'landscape', complete: () => this.resize() });
     this.returnTouches.clear();
     this.resize();
   }
 
   fail(error) {
     console.error(error);
+    const failedSki = this.activeId === 'ski';
     this.home();
+    if (failedSki) this.releaseSki();
     this.error = '暂时无法启动，请重新选择游戏。';
+  }
+
+  releaseSki() {
+    this.sessions.get('ski')?.dispose();
+    this.sessions.delete('ski');
   }
 
   resize() {
@@ -88,31 +182,33 @@ export default class GameHub {
     this.overlay.height = Math.round(this.height * PIXEL_RATIO);
     this.ctx.setTransform(PIXEL_RATIO, 0, 0, PIXEL_RATIO, 0, 0);
     this.world.resize(this.width, this.height, PIXEL_RATIO);
-    this.session?.resize();
+    this.session?.resize(this.width, this.height);
   }
 
   touch(type, event) {
     if (this.hidden) return;
+    if (this.loading) {
+      if (type === 'TouchStart' && event.changedTouches?.some(p => contains(this.cancelLoadButton(),p))) this.home();
+      return;
+    }
     if (!this.activeId) {
       if (type !== 'TouchStart') return;
       const finger = event.changedTouches?.[0];
       if (!finger) return;
-      const x = finger.clientX ?? finger.x, y = finger.clientY ?? finger.y;
-      const button = this.buttons.find(b => x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h);
+      const button = this.buttons.find(b => contains(b, finger));
       if (button) this.launch(button.id);
       return;
     }
     const b = this.homeButton();
     const changedTouches = (event.changedTouches || []).filter(finger => {
-      const x = finger.clientX ?? finger.x, y = finger.clientY ?? finger.y;
-      if (b && type === 'TouchStart' && x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) {
+      if (b && type === 'TouchStart' && contains(b, finger)) {
         this.returnTouches.add(finger.identifier);
         return false;
       }
       if (!this.returnTouches.has(finger.identifier)) return true;
       if (type === 'TouchEnd') {
         this.returnTouches.delete(finger.identifier);
-        if (b && x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) this.home();
+        if (b && contains(b, finger)) this.home();
       } else if (type === 'TouchCancel') this.returnTouches.delete(finger.identifier);
       return false;
     });
@@ -121,49 +217,72 @@ export default class GameHub {
   }
 
   homeButton() {
-    if (this.activeId !== 'race') return null;
+    if (!this.activeId || this.activeId === 'wasteland') return null;
+    if (this.activeId !== 'race') return { x: 12, y: 12, w: 96, h: 36 };
     return { x: this.width / 2 - 60, y: this.height - 46, w: 120, h: 36 };
   }
 
-  label(text, x, y, size, color = '#173F47', align = 'left') {
+  label(text, x, y, size, color = '#173F47', align = 'left', maxWidth) {
     const c = this.ctx;
     c.font = `bold ${size}px "Microsoft YaHei", "PingFang SC", sans-serif`;
     c.fillStyle = color; c.textBaseline = 'middle'; c.textAlign = align;
-    c.fillText(text, x, y);
+    if (maxWidth) c.fillText(text, x, y, maxWidth);
+    else c.fillText(text, x, y);
   }
 
   drawHome() {
     const c = this.ctx, w = this.width, h = this.height;
     c.fillStyle = '#FFF8E8'; c.fillRect(0, 0, w, h);
-    const compact = h > w, margin = compact || w < 620 ? 20 : 32;
-    this.label('小小赛车手', margin, compact ? 40 : 46, compact ? 25 : 30);
-    this.label('3:00 倒计时 · 陆地、水面与天空', margin, compact ? 74 : 82, 14, '#526B67');
-    const gap = 16, y = 112, bottom = 34;
-    const cardWidth = compact ? w - margin * 2 : Math.min(440, w - margin * 2);
-    const cardHeight = compact ? Math.min(156, h - y - bottom) : h - y - bottom;
-    this.buttons = GAMES.map((game, i) => ({ id: game.id, x: (w - cardWidth) / 2,
-      y: y + (compact ? i * (cardHeight + gap) : 0), w: cardWidth, h: cardHeight }));
+    const compact = h > w, short = h < 360;
+    const margin = compact || w < 620 ? 16 : 36;
+    this.label('小小游乐场', margin, short ? 31 : 42, compact || short ? 25 : 30);
+    this.label('选一个游戏开始玩', margin, short ? 61 : 77, 14, '#526B67');
+    const gap = short ? 12 : 16, y = short ? 86 : 106, bottom = 32;
+    const columns = compact ? 2 : (w >= 700 || h < 320) ? GAMES.length : 3;
+    const rows = Math.ceil(GAMES.length / columns);
+    const cardWidth = Math.min(260, (w - margin * 2 - (columns - 1) * gap) / columns);
+    const cardHeight = Math.min(compact ? 228 : 300, (h - y - bottom - (rows - 1) * gap) / rows);
+    const sideBySide = !compact && cardHeight < 140;
+    const left = (w - columns * cardWidth - (columns - 1) * gap) / 2;
+    this.buttons = GAMES.map((game, i) => ({ id: game.id,
+      x: left + i % columns * (cardWidth + gap),
+      y: y + Math.floor(i / columns) * (cardHeight + gap), w: cardWidth, h: cardHeight }));
     for (let i = 0; i < GAMES.length; i++) {
       const game = GAMES[i], b = this.buttons[i];
       rounded(c, b.x, b.y, b.w, b.h, 20, '#FFFFFF');
-      const visualHeight = compact ? b.h : Math.max(54, b.h - 110);
-      const visualWidth = compact ? b.w * .36 : b.w;
+      const visualHeight = sideBySide ? b.h : Math.max(25, b.h - (short ? 88 : 103));
+      const visualWidth = sideBySide ? b.w * .32 : b.w;
       c.save();rounded(c, b.x, b.y, visualWidth, visualHeight, 20, game.background);c.clip();
       const cover = this.covers.get(game.id);
       if (cover) {
         const scale = Math.max(visualWidth / cover.width, visualHeight / cover.height);
-        c.drawImage(cover, b.x + (visualWidth - cover.width * scale) / 2, b.y + (visualHeight - cover.height * scale) / 2, cover.width * scale, cover.height * scale);
-      } else this.label(String(i + 1).padStart(2, '0'), b.x + visualWidth / 2, b.y + visualHeight / 2, 38, game.color, 'center');
+        const focusY = game.id === 'cargo' ? 0.73 : 0.5;
+        c.drawImage(cover, b.x + (visualWidth - cover.width * scale) / 2, b.y + (visualHeight - cover.height * scale) * focusY, cover.width * scale, cover.height * scale);
+      }
       c.restore();
-      const tx = compact ? b.x + visualWidth + 16 : b.x + 16;
-      const ty = compact ? b.y + 28 : b.y + visualHeight + 26;
-      this.label(game.title, tx, ty, compact ? 20 : Math.min(24, b.w / 8));
-      this.label(game.detail, tx, ty + 27, compact ? 11 : 12, '#526B67');
-      const by = compact ? b.y + b.h - 38 : b.y + b.h - 38;
-      rounded(c, tx, by, compact ? b.w - visualWidth - 32 : b.w - 32, 28, 10, game.color);
-      this.label('开始玩', compact ? tx + (b.w - visualWidth - 32) / 2 : b.x + b.w / 2, by + 14, 13, '#FFFFFF', 'center');
+      const pad = 12;
+      const tx = b.x + (sideBySide ? visualWidth : 0) + pad;
+      const ty = sideBySide ? b.y + 19 : b.y + visualHeight + (short ? 16 : 20);
+      const copyWidth = b.x + b.w - tx - pad;
+      this.label(game.title, tx, ty, compact || short ? 18 : 20, '#173F47', 'left', copyWidth);
+      this.label(game.detail, tx, ty + (short ? 19 : 22), 11, '#526B67', 'left', copyWidth);
+      const by = b.y + b.h - 35;
+      rounded(c, tx, by, copyWidth, 26, 9, game.color);
+      this.label('开始玩', tx + copyWidth / 2, by + 13, 13, '#FFFFFF', 'center');
     }
-    this.label(this.error || '横屏游玩 · 左右拖动转向', w / 2, h - 15, 11, this.error ? '#A43C20' : '#526B67', 'center');
+    this.label(this.error || '横屏体验更好', w / 2, h - 15, 11, this.error ? '#A43C20' : '#526B67', 'center');
+  }
+
+  cancelLoadButton() { return { x:this.width/2-58, y:this.height/2+26, w:116, h:35 }; }
+
+  drawLoading() {
+    const c = this.ctx, x = this.width/2, y = this.height/2;
+    c.fillStyle = '#252d29'; c.fillRect(0,0,this.width,this.height);
+    this.label(this.loading.title || '黄沙旧道',x,y-49,25,'#fff0cb','center');
+    const progress = this.loading.progress;
+    this.label(progress === 100 ? this.loading.stage || '正在准备场景' : '正在加载 '+progress+'%',x,y-14,15,'#ffbc68','center');
+    const b = this.cancelLoadButton(); rounded(c,b.x,b.y,b.w,b.h,8,'#46564c');
+    this.label('返回大厅',x,b.y+b.h/2,14,'#ffffff','center');
   }
 
   loop(time) {
@@ -171,15 +290,16 @@ export default class GameHub {
       try {
         const c = this.ctx;
         c.clearRect(0, 0, this.width, this.height);
-        if (this.session) {
+        if (this.loading) this.drawLoading();
+        else if (this.activeId === 'wasteland') this.session.frame(time);
+        else if (this.session) {
           this.session.frame(time);
-          if (this.activeId === 'race') {
-            const b = this.homeButton();
-            rounded(c, b.x, b.y, b.w, b.h, 18, '#173F47');
-            this.label('返回大厅', this.width / 2, b.y + b.h / 2, 14, '#FFFFFF', 'center');
-          }
+          this.session.drawOverlay?.(this, this.activeCard);
+          const b = this.homeButton();
+          rounded(c, b.x, b.y, b.w, b.h, 18, '#173F47');
+          this.label('返回大厅', b.x + b.w / 2, b.y + b.h / 2, 14, '#FFFFFF', 'center');
         } else { this.world.render(); this.drawHome(); }
-        this.world.present(this.overlay);
+        this.world.present(this.overlay, this.activeId === 'wasteland');
       } catch (error) { this.fail(error); }
     }
     requestAnimationFrame(next => this.loop(next));

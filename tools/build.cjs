@@ -1,6 +1,12 @@
 const esbuild = require('esbuild');
 const fs = require('node:fs');
 const path = require('node:path');
+require('./build-ski.cjs');
+esbuild.buildSync({
+  entryPoints: [path.join(__dirname, '../web/wasteland/src/entry.js')],
+  outfile: path.join(__dirname, '../wasteland/game.js'), bundle: true,
+  format: 'iife', target: 'es2018', minify: true,
+});
 esbuild.buildSync({
   stdin: { contents: "import Main from './js/main'; GameGlobal.raceGame = new Main();", resolveDir: path.join(__dirname, '..') },
   outfile: path.join(__dirname, '../web/race.js'), bundle: true, format: 'iife', platform: 'browser', target: 'es2018', minify: true, legalComments: 'eof',
@@ -30,15 +36,33 @@ console.log('Built 小小赛车手 for browser and WeChat');
 // conservatively; the Developer Tools' final upload size can differ.
 const projectRoot = path.join(__dirname, '..');
 const { packOptions } = JSON.parse(fs.readFileSync(path.join(projectRoot, 'project.config.json'), 'utf8'));
+const subRoots = JSON.parse(fs.readFileSync(path.join(projectRoot, 'game.json'), 'utf8')).subpackages.map(p => p.root);
 function packageBytes(relative = '') {
   let total = 0;
   for (const entry of fs.readdirSync(path.join(projectRoot, relative), { withFileTypes: true })) {
     const file = relative ? relative + '/' + entry.name : entry.name;
+    if (!relative && subRoots.includes(file)) continue;
     if (packOptions.ignore.some(rule => rule.value === file && rule.type === (entry.isDirectory() ? 'folder' : 'file'))) continue;
     total += entry.isDirectory() ? packageBytes(file) : fs.statSync(path.join(projectRoot, file)).size;
   }
   return total;
 }
-const packageSize = packageBytes(), packageLimit = 4_000_000;
-console.log(`Configured package: ${packageSize} / ${packageLimit} bytes (${(packageSize / 1e6).toFixed(2)} MB, uncompressed)`);
-if (packageSize >= packageLimit) throw new Error('Configured game package must stay below 4 MB. Reduce bundled resources before uploading.');
+function checkPackageSizes() {
+  const packageSize = packageBytes(), packageLimit = 4_000_000;
+  console.log(`Configured package: ${packageSize} / ${packageLimit} bytes (${(packageSize / 1e6).toFixed(2)} MB, uncompressed)`);
+  if (packageSize >= packageLimit) throw new Error('Configured game package must stay below 4 MB. Reduce bundled resources before uploading.');
+  let totalBytes = packageSize;
+  for (const root of subRoots) {
+    const size = packageBytes(root);
+    totalBytes += size;
+    console.log(root, size, 'bytes');
+    if (size >= packageLimit) throw new Error(root + ' exceeds the package budget');
+  }
+  console.log('Main and all subpackages:', totalBytes, 'bytes');
+  if (totalBytes >= 30_000_000) throw new Error('Configured game exceeds 30 MB total budget');
+}
+
+require('./build-vehicles.cjs')(projectRoot).then(checkPackageSizes).catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});

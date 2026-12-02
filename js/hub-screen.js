@@ -13,7 +13,7 @@ export class HubScreen {
     this.renderer.setSize(width,height,false);
   }
   render() { this.renderer.clear(); }
-  present(canvas) {
+  present(canvas, useSRGB = false) {
     if (!this.texture) {
       this.texture = new THREE.CanvasTexture(canvas);
       this.texture.minFilter = THREE.LinearFilter;
@@ -22,7 +22,9 @@ export class HubScreen {
       const material = new THREE.MeshBasicMaterial({ map: this.texture, transparent: true, depthTest: false, depthWrite: false, toneMapped: false });
       this.overlayScene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material));
     }
-    if (this.textureWidth !== canvas.width || this.textureHeight !== canvas.height) this.texture.dispose();
+    const colorSpace = useSRGB ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    if (this.textureWidth !== canvas.width || this.textureHeight !== canvas.height || this.texture.colorSpace !== colorSpace) this.texture.dispose();
+    this.texture.colorSpace = colorSpace;
     this.textureWidth = canvas.width;
     this.textureHeight = canvas.height;
     this.texture.image = canvas;

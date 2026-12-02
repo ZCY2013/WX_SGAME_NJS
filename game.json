@@ -1,3 +1,12 @@
 {
-  "deviceOrientation": "landscape"
+  "deviceOrientation": "landscape",
+  "subpackages": [
+    { "name": "race", "root": "race" },
+    { "name": "cargo", "root": "cargo" },
+    { "name": "parking", "root": "parking" },
+    { "name": "arena", "root": "arena" },
+    { "name": "wasteland", "root": "wasteland" },
+    { "name": "ski", "root": "ski" },
+    { "name": "ski-scenery", "root": "ski-scenery" }
+  ]
 }

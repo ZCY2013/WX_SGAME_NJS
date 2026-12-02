@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#18211e"><title>黄沙旧道 · 小小游乐场</title>
+  <link rel="stylesheet" href="style.css">
+</head><body>
+  <main class="station">
+    <aside class="console">
+      <a class="back" href="../../index.html">← 小小游乐场</a>
+      <div class="identity"><p class="kicker">公路防卫 / 生存塔防</p><h1>黄沙旧道</h1>
+        <p class="mission" id="mission">选择一条公路，守住武装车，击破该路段的首领。</p></div>
+      <section><h2 id="loadout-title">任务</h2><div id="loadout" class="loadout">装载中</div></section>
+      <section><h2 id="sighting-title">敌情</h2><div class="sighting"><span id="creature-art" class="portrait"></span><div><b id="creature-name">扫描公路</b><small id="creature-trait"></small></div></div>
+        <a class="catalog-link" href="bestiary.html" target="_blank" rel="noopener">查看全部 100 种怪物 <span>↗</span></a></section>
+      <p class="controls">点怪物集火，点「过载」加快攻击。升级时选新武器或专属强化，点右侧武器槽可查看已选强化。</p>
+    </aside>
+    <div class="field"><canvas id="battle" aria-label="黄沙旧道战场，点左上角暂停或打开图鉴"></canvas>
+      <div class="loading" id="loading" role="status">正在准备战场…</div>
+    </div>
+  </main>
+  <script>window.GameGlobal=window;</script>
+  <script src="../../wasteland/game.js"></script><script src="play.js"></script>
+</body></html>

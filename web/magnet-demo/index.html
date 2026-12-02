@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f5f0e4">
+  <title>磁力搬运工</title>
+  <link rel="stylesheet" href="./style.css">
+  <script defer src="./demo.js"></script>
+</head>
+<body>
+  <main class="game">
+    <header class="top">
+      <div class="brand">
+        <span class="mark" aria-hidden="true"><i></i></span>
+        <h1>磁力搬运工</h1>
+      </div>
+      <div class="gauges" aria-label="游戏数据">
+        <div class="gauge"><span>已回收</span><strong><output id="score">0</output><small> / 6</small></strong></div>
+        <div class="gauge"><span>载货</span><strong><output id="cargo">0</output><small> / 4</small></strong></div>
+        <div class="gauge"><span>剩余时间</span><strong id="clock"><output id="time">60</output><small> 秒</small></strong></div>
+      </div>
+    </header>
+    <section class="arena" aria-label="3D 工坊">
+      <canvas id="board" aria-label="拖动移动搬运机器人，也可以使用方向键" tabindex="0"></canvas>
+      <p class="notice" id="notice" role="status">吸起金属块，运回绿色回收区。</p>
+      <div class="result" id="result" hidden>
+        <div class="result-card">
+          <h2 id="result-title"></h2>
+          <p id="result-detail"></p>
+          <button class="primary" id="retry" type="button">再玩一局</button>
+        </div>
+      </div>
+    </section>
+    <footer class="controls">
+      <div class="guide">
+        <p><strong>拖动移动</strong><span class="key-guide"> · 也可用方向键</span></p>
+        <div class="routes">
+          <span><i class="narrow"></i>窄门最多 2 块</span>
+          <span><i class="wide"></i>宽道最多 4 块</span>
+        </div>
+      </div>
+      <button class="primary" id="start" type="button">开始试玩</button>
+    </footer>
+  </main>
+</body>
+</html>

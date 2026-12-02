@@ -13,6 +13,13 @@ window.GameGlobal = window;
       return canvas;
     },
     createImage: () => new Image(),
+    base64ToArrayBuffer: value => Uint8Array.from(atob(value), c => c.charCodeAt(0)).buffer,
+    createWebAudioContext: () => new AudioContext(),
+    loadSubpackage({ name, success, fail }) {
+      const script = document.createElement('script');
+      script.src = name + '/game.js'; script.onload = success; script.onerror = fail;
+      document.head.append(script);
+    },
     getWindowInfo: dimensions,
     getSystemInfoSync: dimensions,
     createInnerAudioContext() {

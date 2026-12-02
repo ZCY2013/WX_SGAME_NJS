@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f4efe5">
+  <title>倒车入港</title>
+  <link rel="stylesheet" href="../style.css">
+  <script src="../demo.js" defer></script>
+</head>
+<body data-mode="parking">
+  <main class="game">
+    <header class="top">
+      <div><p class="type">精准操控</p><h1>倒车入港</h1></div>
+      <div class="gauges"><div><span>挂车折角</span><strong id="primary">0°</strong></div><div><span>状态</span><strong id="secondary">静止</strong></div></div>
+    </header>
+    <section class="stage" aria-label="挂车倒车码头">
+      <canvas id="board" aria-label="挂车倒车驾驶画面"></canvas>
+      <p id="notice" class="notice" role="status">把挂车完整倒进蓝色车位，再松开油门停稳。</p>
+      <button id="reset" class="reset" type="button">重开</button>
+      <div id="result" class="result" hidden>
+        <div class="card"><h2 id="result-title"></h2><p id="result-detail"></p><button id="retry" type="button">再开一次</button></div>
+      </div>
+    </section>
+    <footer class="controls">
+      <div class="steering"><span class="steering-track"></span>横拖转向</div>
+      <div class="pedals" role="group" aria-label="驾驶控制">
+        <button data-control="reverse" type="button">倒车</button><button data-control="gas" type="button">油门</button>
+      </div>
+    </footer>
+  </main>
+</body>
+</html>

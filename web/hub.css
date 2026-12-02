@@ -7,4 +7,5 @@
 @media(max-width:620px){.hub{padding:0 20px}.masthead{padding:24px 0}.collection{font-size:10px}.intro{padding:32px 0}.lead{font-size:14px}h1{font-size:36px}.games{grid-template-columns:1fr;gap:24px}.cover{height:220px}.game-copy{padding:24px}.card-bottom{flex-direction:row;align-items:center}footer{flex-direction:column;gap:4px}.player-bar{padding:0 12px;gap:12px}.player-bar p{display:none}}
 @media(prefers-reduced-motion:reduce){.game,.cover img{transition:none}}
 
-.hub .games{grid-template-columns:minmax(0,540px);justify-content:center;margin-top:32px}
+.hub .games{grid-template-columns:repeat(2,minmax(0,480px));justify-content:center;margin-top:32px}
+@media(max-width:620px){.hub .games{grid-template-columns:minmax(0,480px)}}

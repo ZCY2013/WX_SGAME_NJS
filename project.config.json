@@ -55,6 +55,8 @@
       { "type": "file", "value": "project.private.config.json" },
       { "type": "folder", "value": "cloud-games" },
       { "type": "folder", "value": "web" },
+      { "type": "folder", "value": "js" },
+      { "type": "folder", "value": "audio" },
       { "type": "file", "value": "index.html" },
       { "type": "file", "value": "play.html" },
       {

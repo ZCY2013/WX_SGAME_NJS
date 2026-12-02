@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#eeeaf9">
+  <title>重力换面</title>
+  <link rel="stylesheet" href="./style.css">
+  <script defer src="./demo.js"></script>
+</head>
+<body>
+  <main class="game">
+    <header class="top">
+      <h1>重力换面</h1>
+      <div class="gauges" aria-label="本局数据">
+        <div><span>电池</span><strong><output id="charge">0</output><small> / 1</small></strong></div>
+        <div><span>翻转次数</span><strong><output id="flips">0</output></strong></div>
+      </div>
+    </header>
+    <section class="arena" id="arena" aria-label="重力舱">
+      <canvas id="room" tabindex="0" aria-label="向任意方向滑动切换重力，也可以使用方向键"></canvas>
+      <p id="notice" class="notice" role="status">向上滑，把天花板变成地板。</p>
+      <div class="result" id="result" hidden>
+        <div class="card">
+          <h2>逃出重力舱</h2>
+          <p id="summary"></p>
+          <button id="retry" type="button">再玩一次</button>
+        </div>
+      </div>
+    </section>
+    <footer class="controls">
+      <p class="guide">滑动或按方向键换重力</p>
+      <div class="directions" role="group" aria-label="选择重力方向">
+        <button type="button" data-direction="left" aria-label="重力向左" aria-pressed="false">←</button>
+        <button type="button" data-direction="up" aria-label="重力向上" aria-pressed="false">↑</button>
+        <button type="button" data-direction="down" aria-label="重力向下" aria-pressed="true">↓</button>
+        <button type="button" data-direction="right" aria-label="重力向右" aria-pressed="false">→</button>
+      </div>
+      <button id="reset" type="button">重来</button>
+    </footer>
+  </main>
+</body>
+</html>
