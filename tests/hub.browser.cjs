@@ -81,16 +81,31 @@ const executablePath = process.env.GAME_BROWSER || path.join(process.env['Progra
     const button = await mini.evaluate(() => gameHub.buttons[0]);
     assert.equal(button.id, 'race');
     assert.deepEqual(packages, [], 'opening the lobby loads no game packages');
-    // A completed download after cancellation is cached, but cannot open the game.
-    let heldRoute;
-    await mini.route('**/race/game.js', route => { heldRoute = route; }, { times: 1 });
+    // A native task with no completion callback must not block the next tap.
+    await mini.evaluate(() => {
+      const original = wx.loadSubpackage;
+      wx.loadSubpackage = options => {
+        window.stalledPackage = options;
+        wx.loadSubpackage = original;
+      };
+    });
     await tap(button);
+    await mini.waitForFunction(() => window.stalledPackage && gameHub.loading?.name === 'race');
+    await tap(await mini.evaluate(() => gameHub.cancelLoadButton()));
+    await mini.waitForFunction(() => !gameHub.loading);
+    // A completed download after cancellation is cached, but cannot open the game.
+    let hold;
+    const waitingForRoute = new Promise(resolve => { hold = resolve; });
+    await mini.route('**/race/game.js', route => { hold(route); }, { times: 1 });
+    await Promise.all([mini.waitForRequest('**/race/game.js'), tap(button)]);
     await mini.waitForFunction(() => gameHub.loading?.name === 'race');
-    assert.ok(heldRoute, 'race package request is pending');
+    const heldRoute = await waitingForRoute;
+    await mini.evaluate(() => window.stalledPackage.fail({ errMsg: 'old request failed' }));
+    assert.equal(await mini.evaluate(() => gameHub.loading?.name), 'race');
     await tap(await mini.evaluate(() => gameHub.cancelLoadButton()));
     await mini.waitForFunction(() => !gameHub.loading);
     await heldRoute.continue();
-    await mini.waitForFunction(() => GameGlobal.race && !gameHub.downloads.size);
+    await mini.waitForFunction(() => GameGlobal.race && !gameHub.loading);
     assert.equal(await mini.evaluate(() => gameHub.activeId), null);
     await mini.mouse.click(button.x + button.w/2, button.y + button.h/2);
     await mini.waitForFunction(() => gameHub.activeId === 'race');

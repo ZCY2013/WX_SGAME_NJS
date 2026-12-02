@@ -2,6 +2,7 @@ import { contains } from './driving-input';
 import { rounded } from './hub-drawing';
 import { screenCanvas, PIXEL_RATIO } from './render';
 import { HubScreen } from './hub-screen';
+import { downloadSubpackage } from './subpackage';
 
 export const GAMES = [
   { id: 'race', title: '小小赛车手', subtitle: '穿过隧道，追上风', detail: '水果加速 · 跳台飞跃', color: '#E8763E', background: '#F6DFC5' },
@@ -18,7 +19,6 @@ export default class GameHub {
     this.overlay = wx.createCanvas();
     this.ctx = this.overlay.getContext('2d');
     this.sessions = new Map();
-    this.downloads = new Map();
     this.activeId = null;
     this.hidden = false;
     this.error = '';
@@ -56,19 +56,12 @@ export default class GameHub {
   }
 
   async loadPackage(name, pending) {
-    if (!GameGlobal[name]) {
-      if (!this.downloads.has(name)) {
-        const download = new Promise((resolve, reject) => {
-          const task = wx.loadSubpackage({ name, success: resolve, fail: reject });
-          task?.onProgressUpdate?.(info => {
-            if (this.loading?.name === name) this.loading.progress = info.progress;
-          });
-        });
-        this.downloads.set(name, download.finally(() => this.downloads.delete(name)));
-      }
-      await this.downloads.get(name);
+    if (!GameGlobal[name]?.createSession) {
+      pending.download = downloadSubpackage(name, progress => { pending.progress = progress; });
+      if (!await pending.download.promise || this.loading !== pending) return false;
     }
     if (!GameGlobal[name]?.createSession) throw new Error('游戏分包缺少入口 ' + name);
+    pending.download = null;
     pending.progress = 100;
     return this.loading === pending;
   }
@@ -95,7 +88,7 @@ export default class GameHub {
   }
 
   async launchWasteland() {
-    const pending = { name: 'wasteland', progress: 0 };
+    const pending = { name: 'wasteland', title: '黄沙旧道', progress: 0 };
     this.loading = pending;
     try {
       if (!await this.loadPackage('wasteland', pending)) return;
@@ -120,10 +113,10 @@ export default class GameHub {
         if (this.loading !== pending) return;
         this.sessions.set('wasteland', session);
       } else session.reset();
-      this.loading = null;
       this.activeId = 'wasteland';
       wx.setDeviceOrientation?.({ value: 'portrait', complete: () => this.resize() });
       this.resize();
+      this.loading = null;
     } catch (err) { if (this.loading === pending) this.fail(err); }
   }
 
@@ -135,15 +128,16 @@ export default class GameHub {
       if (!await this.loadPackage('ski', pending)) return;
       let session = this.sessions.get('ski');
       if (!session) {
-        session = await GameGlobal.ski.createSession({ ctx: this.ctx, cancelled,
+        session = await GameGlobal.ski.createSession({ ctx: this.ctx, cancelled, downloadSubpackage,
           progress: (fraction, label) => { if (label) pending.stage = label + ' ' + Math.round(fraction * 100) + '%'; },
         });
         if (cancelled()) { session.dispose(); return; }
         this.sessions.set('ski', session);
       } else session.reset();
-      this.activeId = 'ski'; this.loading = null;
+      this.activeId = 'ski';
       if (this.hidden) session.hide(); else session.show();
       this.resize();
+      this.loading = null;
     } catch (err) {
       if (!cancelled()) {
         this.fail(err);
@@ -153,6 +147,7 @@ export default class GameHub {
   }
 
   home() {
+    this.loading?.download?.cancel();
     this.loading = null;
     const wasDefense = this.activeId === 'wasteland';
     this.session?.hide();
@@ -164,10 +159,12 @@ export default class GameHub {
 
   fail(error) {
     console.error(error);
+    const pending = this.loading;
     const failedSki = this.activeId === 'ski';
     this.home();
     if (failedSki) this.releaseSki();
-    this.error = '暂时无法启动，请重新选择游戏。';
+    const reason = error?.message === '分包下载超时' ? '下载超时' : '分包加载失败';
+    this.error = pending?.download ? pending.title + reason + '，点游戏重试。' : '暂时无法启动，请重新选择游戏。';
   }
 
   releaseSki() {

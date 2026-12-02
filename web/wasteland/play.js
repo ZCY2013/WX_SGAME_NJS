@@ -10,13 +10,15 @@
     const g=session.game, latest=g.latest;
     const selecting=session.panel==='levels'||(session.panel==='book'&&session.bookReturn==='levels')||
       (session.panel==='armory'&&session.rackReturn==='levels');
-    const signature=g.arsenal.map(s=>s.id+s.ranks.join('.')).join('/')+'/'+latest.id+'/'+g.stageIndex+'/'+selecting+'/'+session.initialWeapon;
+    const story=session.panel==='story'?g.stage.story:null;
+    const signature=g.arsenal.map(s=>s.id+s.ranks.join('.')).join('/')+'/'+latest.id+'/'+g.stageIndex+'/'+selecting+'/'+session.initialWeapon+'/'+(story?session.storyPage:'-');
     if(lastSignature===signature)return;
     lastSignature=signature;
     const loadout=document.getElementById('loadout'); loadout.replaceChildren();
     document.getElementById('loadout-title').textContent=selecting?'任务':'武器舱';
-    document.getElementById('sighting-title').textContent=selecting?'敌情':'最新遭遇';
-    document.getElementById('mission').textContent=selecting?'选择一条公路，守住武装车，击破该路段的首领。':g.stage.name+' · 坚守 '+g.stage.duration+' 秒后迎击首领。';
+    document.getElementById('sighting-title').textContent=selecting||story?'敌情':'最新遭遇';
+    document.getElementById('mission').textContent=selecting?'选择一条公路，守住武装车，击破该路段的首领。':story?story.objective:g.stage.name+' · 坚守 '+g.stage.duration+' 秒后迎击首领。';
+    canvas.setAttribute('aria-label',story?story.title+'。'+story.radio[session.storyPage].speaker+'。'+story.radio[session.storyPage].lines.join(''):'黄沙旧道战场，点左上角暂停或打开图鉴');
     if(selecting){
       loadout.textContent='起始武器 · '+wasteland.weapons[session.initialWeapon].name;
       document.getElementById('creature-name').textContent='荒原首领';
@@ -27,6 +29,13 @@
     for(const s of g.arsenal) {
       const el=document.createElement('div'),lv=document.createElement('span'); el.className='mount';
       el.textContent=wasteland.weapons[s.id].name; lv.textContent='Lv.'+s.level; el.append(lv);loadout.append(el);
+    }
+    if(story){
+      const family=wasteland.families[g.stage.groups[0]];
+      document.getElementById('creature-name').textContent=family.name;
+      document.getElementById('creature-trait').textContent=g.stage.tip;
+      document.getElementById('creature-art').style.backgroundPosition=(family.sprite%10*100/9)+'% '+Math.floor(family.sprite/10)*10+'%';
+      return;
     }
     document.getElementById('creature-name').textContent=latest.name;
     document.getElementById('creature-trait').textContent=wasteland.families[latest.group].name+' / '+wasteland.traits[latest.trait][0];

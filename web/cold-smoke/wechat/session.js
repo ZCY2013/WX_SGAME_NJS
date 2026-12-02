@@ -1,7 +1,7 @@
 // Browser-shaped values are local to this instance. Only the package entry is
 // shared with the lobby. All drawing and input come from native game canvases.
 GameGlobal.ski = { createSession };
-async function createSession({ ctx, progress, cancelled }) {
+async function createSession({ ctx, progress, cancelled, downloadSubpackage }) {
   const canvas = wx.createCanvas();
   if (!canvas.addEventListener) canvas.addEventListener = () => {};
   const info = wx.getWindowInfo ? wx.getWindowInfo() : wx.getSystemInfoSync();
@@ -63,6 +63,7 @@ async function createSession({ ctx, progress, cancelled }) {
   }
 
   let mode = 'title', last = 0, selection = 0, message = '', sceneryReady = false, generation = 0;
+  let sceneryDownload;
   let jumpId = null, tuckId = null;
   const mountains = Course.mountains.filter(m => m.released);
   const session = {
@@ -74,6 +75,7 @@ async function createSession({ ctx, progress, cancelled }) {
     },
     hide() {
       generation++;
+      sceneryDownload?.cancel();
       if (mode === 'loading') { mode = 'title'; message = ''; }
       document.hidden = true; last = 0; release(); Sound.setOn(false);
       Sound.ctx?.suspend?.();
@@ -111,7 +113,7 @@ async function createSession({ ctx, progress, cancelled }) {
     },
   };
   function release() { Input.drag = null; Input.btn.jump = Input.btn.tuck = false; jumpId = tuckId = null; }
-  function start() {
+  async function start() {
     const mountain = mountains[selection], token = ++generation;
     const launch = () => {
       if (generation !== token) return;
@@ -121,12 +123,20 @@ async function createSession({ ctx, progress, cancelled }) {
     };
     if (!mountain.alpine || sceneryReady) return launch();
     mode = 'loading'; message = '正在下载雪场风景';
-    const task = wx.loadSubpackage({ name: 'ski-scenery', success() {
-      sceneryReady = true; launch();
-    }, fail() {
+    const download = downloadSubpackage('ski-scenery', percent => {
+      if (generation === token) message = '正在下载雪场风景 ' + percent + '%';
+    });
+    sceneryDownload = download;
+    try {
+      if (!await download.promise || generation !== token) return;
+      sceneryReady = true;
+    } catch (error) {
       if (generation === token) { mode = 'title'; message = '风景下载失败，点自由滑重试'; }
-    } });
-    task?.onProgressUpdate?.(e => { if (generation === token) message = '正在下载雪场风景 ' + e.progress + '%'; });
+      return;
+    } finally {
+      if (sceneryDownload === download) sceneryDownload = null;
+    }
+    launch();
   }
   function buttons() {
     const x = innerWidth / 2, h = innerHeight;

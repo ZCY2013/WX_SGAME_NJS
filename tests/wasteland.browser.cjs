@@ -35,6 +35,13 @@ async function run() {
     await page.waitForFunction(()=>document.querySelector('#loadout').textContent.includes('回旋环刃'));
     for(let i=0;i<5;i++){
       await tap(180,206+i*94);
+      await page.waitForFunction(()=>document.querySelector('#mission').textContent.startsWith('守住'));
+      if(i===0){
+        await page.waitForFunction(()=>document.querySelector('#battle').getAttribute('aria-label').includes('最后一副'));
+        await tap(240,684);
+        await page.waitForFunction(()=>document.querySelector('#battle').getAttribute('aria-label').includes('自行车铃'));
+        await tap(240,684);
+      }else await tap(78,684);
       await page.waitForFunction(duration=>document.querySelector('#mission').textContent.includes(' '+duration+' 秒'),60+i*15);
       assert.match(await page.locator('#loadout').textContent(),/回旋环刃/);
       await tap(351,93);await tap(182,665);
@@ -48,6 +55,9 @@ async function run() {
     await page.goto(pathToFileURL(path.join(root,'web/wasteland/index.html')).href);
     await page.waitForSelector('#loading[hidden]',{state:'attached'});
     await page.setViewportSize({width:390,height:844});await tap(195,205);
+    await page.waitForFunction(()=>document.querySelector('#battle').getAttribute('aria-label').includes('三声车铃'));
+    await page.locator('#battle').screenshot({path:path.join(shots,'story.png')});
+    await tap(78,684);
     await page.waitForFunction(()=>document.querySelector('#mission').textContent.includes('60 秒'));
     await page.screenshot({path:path.join(shots,'portrait.png')});
 
@@ -61,6 +71,7 @@ async function run() {
     await mini.waitForFunction(()=>gameHub.session?.panel==='levels');
     assert(requested.some(u=>u.endsWith('/wasteland/game.js')));
     assert(requested.some(u=>u.endsWith('/wasteland/sprites.png')));
+    assert(requested.some(u=>u.endsWith('/wasteland/last-bus.jpg')));
     const results=await mini.evaluate(()=>{
       const s=gameHub.session, results=[];
       function press(x,y) {
@@ -70,11 +81,24 @@ async function run() {
       for(let i=0;i<5;i++){
         press(180,205+i*94);
         const g=s.game, species=new Set(), chiefs=new Set(), allowed=g.stage.groups;
+        if(s.panel!=='story'||s.storyPage!==0)throw Error('missing stage opening');
+        press(30,30);press(g.enemies[0].x,g.enemies[0].y);
+        s.frame(1000);s.frame(2000);
+        if(s.panel!=='story'||g.time!==0||g.target||g.enemies.some(e=>e.age!==0))throw Error('combat advanced during story');
+        const ctx=s.ctx;ctx.save();ctx.font='17px "Microsoft YaHei","PingFang SC",sans-serif';
+        if(g.stage.story.radio.some(m=>m.lines.some(line=>ctx.measureText(line).width>350)))throw Error('dialogue exceeds panel width');
+        ctx.restore();
+        press(245,684);
+        if(s.storyPage!==1||s.panel!=='story')throw Error('radio did not advance');
+        press(245,684);
+        s.frame(5000);
+        if(s.panel||g.time!==0)throw Error('opening time counted in combat');
         for(let j=0;j<40;j++)species.add(g.spawnNext().spec.id);
         if([...species].some(id=>!allowed.includes(Math.floor((id-1)/10))))throw Error('foreign enemy');
         // Exercise the actual update loop, choice buttons, pause, defeat and restart.
-        s.start(i);s.draw();
+        press(30,30);press(265,402);
         const battle=s.game;
+        if(s.panel||battle===g||battle.stageIndex!==i)throw Error('pause retry replayed story');
         press(350,667);const active=battle.overdrive===5;
         for(let f=0;f<2100 && battle.mode==='fight';f++)battle.step(1/45);
         s.draw();const level=battle.level;
@@ -87,8 +111,14 @@ async function run() {
         battle.time=battle.stage.duration; battle.step(1/45);chiefs.add(battle.boss.spec.id);
         battle.damage(battle.boss,1e6,'rail');if(battle.mode!=='won')throw Error('boss victory');
         s.draw();
-        if(i<4){press(180,385);if(s.game.stageIndex!==i+1)throw Error('next stage');}
+        press(180,385);
+        if(i<4){
+          if(s.game.stageIndex!==i+1||s.panel!=='story'||s.storyPage!==0)throw Error('next stage opening');
+          press(78,684);
+        }
+        if(s.panel||s.game.mode!=='fight')throw Error('battle did not start');
         s.game.hurt(100);s.draw();press(180,385);
+        if(s.panel||s.game.hp!==100)throw Error('defeat retry replayed story');
         press(30,30);press(140,450);
         results.push({count:species.size,boss:[...chiefs][0],active,level,panel:s.panel});
       }
@@ -97,7 +127,7 @@ async function run() {
     assert(results.every(r=>r.count===18 && r.boss%10===0 && r.active && r.level===2 && r.panel==='levels'));
     await mini.evaluate(()=>gameHub.home());await mini.waitForFunction(()=>gameHub.activeId===null);
     assert.deepEqual(issues,[]);
-    console.log('PASS lobby lazy loading, standalone file, desktop/mobile UI, catalog of 100, five stage pools, upgrades, overload, boss victory, next level and retry');
+    console.log('PASS lobby lazy loading, standalone file, desktop/mobile UI, five radio openings, frozen combat during dialogue, skip, catalog of 100, stage pools, upgrades, overload, boss victory, next level and direct retry');
   } finally {if(browser)await browser.close();server.close();}
 }
 run().catch(err=>{console.error(err);process.exitCode=1;});

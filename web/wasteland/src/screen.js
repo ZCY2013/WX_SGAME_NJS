@@ -75,9 +75,10 @@ class Session {
     this.ctx=options.ctx; this.art=images; this.options=options;
     this.reset();
   }
-  reset() { this.initialWeapon=this.initialWeapon || 'gun'; this.start(0); this.panel='levels'; }
-  start(index) {
-    this.game=new Battle(index,this.initialWeapon); this.panel=null; this.page=this.game.stage.groups[0]; this.detail=null;
+  reset() { this.initialWeapon=this.initialWeapon || 'gun'; this.start(0,'levels'); }
+  start(index, panel='story') {
+    this.game=new Battle(index,this.initialWeapon); this.panel=panel; this.storyPage=0;
+    this.page=this.game.stage.groups[0]; this.detail=null;
     this.rate=1; this.last=null; this.buttons=[];
   }
   hide() { this.last=null; this.options.silence?.(); }
@@ -132,6 +133,7 @@ class Session {
     c.fillStyle=this.game.stage.tint;c.fillRect(0,0,W,H);
     if(this.panel==='levels') { this.levels(); c.restore(); return; }
     if(this.panel==='armory') { this.armory(); c.restore(); return; }
+    if(this.panel==='story') { this.story(); c.restore(); return; }
     this.field(); this.hud();
     if(this.panel || this.game.mode!=='fight') {
       this.buttons=[]; c.fillStyle='#131c19b8'; c.fillRect(0,0,W,H);
@@ -253,6 +255,27 @@ class Session {
     box(c,323,695,54,21,ink); label(c,g.overdrive>0?'过载中':ready?'过载':Math.ceil(g.charge)+'s',350,706,12,ready?brass:cream,'center');
     this.press(311,626,78,94,()=>g.activate());
   }
+  story() {
+    const c=this.ctx, {stage,stageIndex}=this.game, story=stage.story;
+    const message=story.radio[this.storyPage], last=this.storyPage===story.radio.length-1;
+    c.fillStyle='#222a24'; c.fillRect(0,0,W,H);
+    c.drawImage(this.art.convoy,0,0,W,W);
+    c.fillStyle=stage.accent; c.fillRect(0,W,W,3);
+    box(c,18,23,151,29,'#252b25ee','#c4aa7e',3);
+    label(c,'第 '+(stageIndex+1)+' 站  /  '+stage.name,30,38,14,cream);
+    label(c,story.title,24,448,32);
+    label(c,(this.storyPage+1)+' / '+story.radio.length,375,449,14,'#c4c6b2','right');
+    circle(c,29,493,4,mint);
+    label(c,message.speaker,42,493,15,mint);
+    line(c,25,511,375,511,'#566153');
+    message.lines.forEach((text,i)=>label(c,text,25,539+i*26,17,cream,'left',false));
+    label(c,story.objective,25,630,14,stage.accent);
+    this.button(24,661,114,46,'跳过剧情',()=>{this.panel=null;});
+    this.button(148,661,228,46,last?'开始守线':'继续收听',()=>{
+      if(last) this.panel=null;
+      else this.storyPage++;
+    },true);
+  }
   levels() {
     const c=this.ctx;
     c.fillStyle='#242a2299';c.fillRect(0,0,W,H);
@@ -309,7 +332,7 @@ class Session {
     label(c,'点怪集火 · 点过载加速射击',200,305,14,'#c9ccba','center');
     this.button(81,337,238,39,'继续守线',()=>{this.panel=null;},true);
     this.button(81,386,114,36,'怪物图鉴',()=>this.toggleBook());
-    this.button(205,386,114,36,'重试本关',()=>this.start(this.game.stageIndex));
+    this.button(205,386,114,36,'重试本关',()=>this.start(this.game.stageIndex,null));
     this.button(81,435,114,36,'选择关卡',()=>{this.panel='levels';});
     this.button(205,435,114,36,'返回大厅',()=>this.options.home());
   }
@@ -332,10 +355,11 @@ class Session {
   end() {
     const c=this.ctx,g=this.game;
     box(c,37,246,326,228,ink,'#cdb286',8);
-    label(c,g.mode==='won'?'公路已打通':'车体已失守',200,286,28,g.mode==='won'?mint:brass,'center');
-    label(c,clock(g.time)+'  ·  击破 '+g.kills+'  ·  等级 '+g.level,200,330,16,cream,'center');
+    label(c,g.mode==='won'?'公路已打通':'车体已失守',200,281,28,g.mode==='won'?mint:brass,'center');
+    if(g.mode==='won') label(c,g.stage.story.reply,200,315,13,cream,'center',false);
+    label(c,clock(g.time)+'  ·  击破 '+g.kills+'  ·  等级 '+g.level,200,344,15,'#c9ccba','center');
     const next=g.mode==='won' && g.stageIndex+1<stages.length;
-    this.button(68,366,264,40,next?'进入下一关':'重试本关',()=>this.start(g.stageIndex+(next?1:0)),true);
+    this.button(68,366,264,40,next?'进入下一关':'重试本关',()=>next?this.start(g.stageIndex+1):this.start(g.stageIndex,null),true);
     this.button(68,418,126,34,'选择关卡',()=>{this.panel='levels';});
     this.button(206,418,126,34,'返回大厅',()=>this.options.home());
   }
@@ -380,6 +404,6 @@ export async function createSession(options) {
       img.src=options.base+file;
     });
   }
-  const [road,sprites]=await Promise.all([image('road.jpg'),image('sprites.png')]);
-  return new Session(options,{road,sprites});
+  const [road,sprites,convoy]=await Promise.all([image('road.jpg'),image('sprites.png'),image('last-bus.jpg')]);
+  return new Session(options,{road,sprites,convoy});
 }
