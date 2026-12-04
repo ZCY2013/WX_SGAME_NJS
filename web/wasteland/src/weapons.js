@@ -21,7 +21,7 @@ export const weapons = {
     mods:[mod('迟滞晶体','减速持续 +1 秒','slowTime',1),mod('深冷棱镜','减速增加 9 个百分点','slowRatio',.09),mod('折光分束','多命中 1 个邻敌','split',1)],
   },
   rail: {
-    name:'磁轨针',color:'#ffcc9f',note:'沿直线贯穿敌群',damage:17,range:425,delay:1.12,mag:6,reload:1.5,width:19,pierce:0,bossBonus:0,
+    name:'磁轨针',color:'#d4a4ff',note:'沿直线贯穿敌群',damage:17,range:425,delay:1.12,mag:6,reload:1.5,width:19,pierce:0,bossBonus:0,
     mods:[mod('展宽磁轨','贯穿半宽 +6','width',6),mod('穿阵加速','每穿过一敌增伤 +6','pierce',6),mod('巨兽猎针','对首领伤害 +26','bossBonus',26)],
   },
   orbit: {
@@ -45,7 +45,7 @@ export const weapons = {
     mods:[mod('重锤核心','单发伤害 +32','damage',32),mod('飞轮充能','蓄能时间缩短 18%','reload',.82,true),mod('先手震击','对半血以上增伤 +30','opening',30)],
   },
   beacon: {
-    name:'星落信标',color:'#ffad8f',note:'标记落点，延迟大范围轰击',damage:29,range:480,delay:2.85,mag:3,reload:3.4,radius:110,warning:.78,satellites:0,
+    name:'星落信标',color:'#ffa9d8',note:'标记落点，延迟大范围轰击',damage:29,range:480,delay:2.85,mag:3,reload:3.4,radius:110,warning:.78,satellites:0,
     mods:[mod('宽域标定','轰击半径 +22','radius',22),mod('快响应脉冲','落点等待缩短 25%','warning',.75,true),mod('伴星齐落','追加 1 个小型落点','satellites',1)],
   },
 };

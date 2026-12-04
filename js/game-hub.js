@@ -4,6 +4,21 @@ import { screenCanvas, PIXEL_RATIO } from './render';
 import { HubScreen } from './hub-screen';
 import { downloadSubpackage } from './subpackage';
 
+function windowInfo() {
+  return wx.getWindowInfo ? wx.getWindowInfo() : wx.getSystemInfoSync();
+}
+
+function defenseInsets(width, height) {
+  const { safeArea: area } = windowInfo();
+  const menu = wx.getMenuButtonBoundingClientRect?.();
+  // The safe rectangle and capsule can still describe the previous orientation.
+  const fits = area && area.left >= 0 && area.right <= width && area.top >= 0 &&
+    area.bottom <= height && area.right - area.left >= width * .7 && area.bottom - area.top >= height * .7;
+  const menuFits = height > width && menu && menu.right <= width && menu.bottom > 0 && menu.bottom < height * .2;
+  return { left: fits ? area.left : 0, right: fits ? width - area.right : 0,
+    top: Math.max(fits ? area.top : 0, menuFits ? menu.bottom : 0), bottom: fits ? height - area.bottom : 0 };
+}
+
 export const GAMES = [
   { id: 'race', title: '小小赛车手', subtitle: '穿过隧道，追上风', detail: '水果加速 · 跳台飞跃', color: '#E8763E', background: '#F6DFC5' },
   { id: 'cargo', title: '山路玻璃车', detail: '重载运输 · 稳住货箱', color: '#3A8069', background: '#DCE5CA' },
@@ -34,7 +49,10 @@ export default class GameHub {
     for (const name of ['TouchStart', 'TouchMove', 'TouchEnd', 'TouchCancel']) wx['on' + name](event => this.touch(name, event));
     wx.onHide(() => { this.hidden = true; this.session?.hide(); this.returnTouches.clear(); });
     wx.onShow(() => { this.hidden = false; this.session?.show(); this.resize(); });
-    wx.onWindowResize?.(() => this.resize());
+    wx.onWindowResize?.(event => {
+      this.lastResizeEvent = event?.size || event;
+      this.resize(this.lastResizeEvent);
+    });
     wx.onMemoryWarning?.(() => {
       if (this.activeId === 'ski') this.session.memoryWarning();
     });
@@ -103,19 +121,14 @@ export default class GameHub {
             this.defenseAudio.src = 'wasteland/' + name + '.wav'; this.defenseAudio.play();
           },
           silence: () => this.defenseAudio?.stop(),
-          insets: () => {
-            const info = wx.getWindowInfo ? wx.getWindowInfo() : wx.getSystemInfoSync();
-            const menu = wx.getMenuButtonBoundingClientRect?.();
-            return { top: Math.max(info.safeArea?.top || 0, menu?.bottom || 0),
-              bottom: Math.max(0, info.windowHeight - (info.safeArea?.bottom || info.windowHeight)) };
-          },
+          insets: defenseInsets,
         });
         if (this.loading !== pending) return;
         this.sessions.set('wasteland', session);
       } else session.reset();
       this.activeId = 'wasteland';
-      wx.setDeviceOrientation?.({ value: 'portrait', complete: () => this.resize() });
-      this.resize();
+      this.resize(this.lastResizeEvent);
+      this.orient('portrait');
       this.loading = null;
     } catch (err) { if (this.loading === pending) this.fail(err); }
   }
@@ -157,9 +170,9 @@ export default class GameHub {
     this.session?.hide();
     if (this.activeId === 'ski') this.releaseSki();
     this.activeId = null;
-    if (wasDefense) wx.setDeviceOrientation?.({ value: 'landscape', complete: () => this.resize() });
     this.returnTouches.clear();
     this.resize();
+    if (wasDefense) this.orient('landscape');
   }
 
   fail(error) {
@@ -176,17 +189,37 @@ export default class GameHub {
     this.sessions.delete('ski');
   }
 
-  resize() {
-    const info = wx.getWindowInfo ? wx.getWindowInfo() : wx.getSystemInfoSync();
-    this.width = info.windowWidth; this.height = info.windowHeight;
+  orient(value) {
+    const previous = this.lastResizeEvent;
+    const refresh = () => {
+      if ((this.activeId === 'wasteland') !== (value === 'portrait')) return;
+      // A late completion must not overwrite dimensions delivered by onWindowResize.
+      this.resize(this.lastResizeEvent !== previous ? this.lastResizeEvent : undefined);
+    };
+    wx.setDeviceOrientation?.({ value, complete: refresh });
+  }
+
+  resize(size) {
+    const info = windowInfo();
+    const reported = size?.windowWidth > 0 && size?.windowHeight > 0 ? size : info;
+    const width = reported.windowWidth || info.screenWidth, height = reported.windowHeight || info.screenHeight;
+    if (!(width > 0 && height > 0)) return;
+    this.width = width; this.height = height;
     this.staticFrame = null;
     const ratio = PIXEL_RATIO;
-    const pixelsWide = Math.round(this.width * ratio), pixelsHigh = Math.round(this.height * ratio);
+    const pixelsWide = Math.round(width * ratio), pixelsHigh = Math.round(height * ratio);
     if (this.overlay.width !== pixelsWide) this.overlay.width = pixelsWide;
     if (this.overlay.height !== pixelsHigh) this.overlay.height = pixelsHigh;
     this.ctx.setTransform(this.overlay.width / this.width, 0, 0, this.overlay.height / this.height, 0, 0);
-    this.world.resize(this.width, this.height, ratio);
+    // Keep the 2D texture economical while presenting it across the native screen.
+    const screenRatio = this.activeId === 'wasteland' ? info.pixelRatio || PIXEL_RATIO : ratio;
+    this.world.resize(this.width, this.height, screenRatio);
     this.session?.resize(this.width, this.height);
+    // Rotation clears the onscreen buffer and WeChat can defer the next animation frame.
+    if (this.activeId === 'wasteland' && !this.hidden) {
+      this.session.draw();
+      this.world.present(this.overlay, true);
+    }
   }
 
   touch(type, event) {

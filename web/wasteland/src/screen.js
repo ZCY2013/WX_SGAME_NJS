@@ -1,7 +1,8 @@
 import { Battle, W, H, CAR, weapons } from './combat.js';
 import { stages, stageStats } from './stages.js';
 import { families, monsters, traits } from './roster.js';
-import { MOD_CAP, bladePositions } from './weapons.js';
+import { MOD_CAP } from './weapons.js';
+import { approachSpeed, drawChassis, drawEffect, drawField, drawBlades } from './battle-art.js';
 
 const ink = '#252a26', cream = '#fff1d4', brass = '#ffb04d', mint = '#83e4c3';
 const clock = t => [Math.floor(t / 60), Math.floor(t % 60)].map(v => String(v).padStart(2, '0')).join(':');
@@ -84,12 +85,14 @@ class Session {
   hide() { this.last=null; this.options.silence?.(); }
   show() { this.last=null; }
   resize(w,h) {
+    if(!(w>0 && h>0)) return;
     this.rotated=Boolean(this.options.rotateLandscape && w>h);
     const width=this.rotated?h:w, height=this.rotated?w:h;
-    const safe=this.options.insets?.() || {};
-    const top=this.rotated?0:(safe.top || 0), bottom=this.rotated?0:(safe.bottom || 0);
-    this.scale=Math.min(width/W,(height-top-bottom)/H);
-    this.left=(width-W*this.scale)/2; this.top=top+(height-top-bottom-H*this.scale)/2;
+    const safe=this.options.insets?.(w,h) || {};
+    const top=(this.rotated?safe.right:safe.top)||0, bottom=(this.rotated?safe.left:safe.bottom)||0;
+    const left=(this.rotated?safe.top:safe.left)||0, right=(this.rotated?safe.bottom:safe.right)||0;
+    this.scale=Math.min((width-left-right)/W,(height-top-bottom)/H);
+    this.left=left+(width-left-right-W*this.scale)/2; this.top=top+(height-top-bottom-H*this.scale)/2;
     this.width=w; this.height=h;
   }
   frame(time) {
@@ -126,11 +129,22 @@ class Session {
   draw() {
     if (!this.width) return;
     const c=this.ctx; this.buttons=[]; c.save();
-    c.fillStyle='#1d2826'; c.fillRect(0,0,this.width,this.height);
     if(this.rotated) { c.translate(this.width,0); c.rotate(Math.PI/2); }
+    const width=this.rotated?this.height:this.width, height=this.rotated?this.width:this.height;
+    // The road fills the display. Only the playable area and its controls use safe bounds.
+    if(this.panel==='story') {
+      c.fillStyle='#222a24'; c.fillRect(0,0,width,height);
+    } else {
+      const preparing=this.panel==='levels' || (this.panel==='armory' && this.rackReturn==='levels') || (this.panel==='book' && this.bookReturn==='levels');
+      const travel=preparing ? 0 : 70*this.scale;
+      const road=this.art.road, zoom=Math.max(width/road.width,(height+travel)/road.height);
+      const offset=travel*(.5-approachSpeed(this.game.time)**2);
+      c.drawImage(road,(width-road.width*zoom)/2,(height-road.height*zoom)/2+offset,road.width*zoom,road.height*zoom);
+      c.fillStyle=this.game.stage.tint;c.fillRect(0,0,width,height);
+      if(this.panel==='levels') { c.fillStyle='#242a2299';c.fillRect(0,0,width,height); }
+    }
     c.translate(this.left,this.top); c.scale(this.scale,this.scale);
-    c.beginPath(); c.rect(0,0,W,H); c.clip(); c.drawImage(this.art.road,0,0,W,H);
-    c.fillStyle=this.game.stage.tint;c.fillRect(0,0,W,H);
+    c.beginPath(); c.rect(0,0,W,H); c.clip();
     if(this.panel==='levels') { this.levels(); c.restore(); return; }
     if(this.panel==='armory') { this.armory(); c.restore(); return; }
     if(this.panel==='story') { this.story(); c.restore(); return; }
@@ -146,16 +160,7 @@ class Session {
   }
   field() {
     const c=this.ctx,g=this.game;
-    for(const f of g.fields) {
-      const frost=f.kind==='frost', color=frost?'#a7e8f6':f.slot.color;
-      c.save(); c.globalAlpha=frost ? .16 : .12; circle(c,f.x,f.y,f.radius,color);
-      c.globalAlpha=.7;circle(c,f.x,f.y,f.radius,color,true);
-      if(!frost) {
-        circle(c,f.x,f.y,Math.max(3,f.radius*f.wait/f.duration),color,true);
-        line(c,f.x-8,f.y,f.x+8,f.y,color,1.8);line(c,f.x,f.y-8,f.x,f.y+8,color,1.8);
-      }
-      c.restore();
-    }
+    for(const f of g.fields) drawField(c,f);
     for(const e of g.enemies) {
       const bob=Math.sin(e.age*8+e.phase)*1.8;
       c.save(); c.translate(e.x,e.y+bob); c.rotate(Math.sin(e.age*4+e.phase)*.045);
@@ -172,48 +177,11 @@ class Session {
       if(e.hp<e.maxHp || e.spec.trait===9) bar(c,e.x-e.size*.35,e.y-e.size*.53,e.size*.7,5,e.hp/e.maxHp,e.spec.trait===9?brass:'#ef7860');
     }
     if(g.overdrive>0) circle(c,CAR.x,CAR.y,37+Math.sin(g.time*13)*3,mint,true);
-    sprite(c,this.art.sprites,0,CAR.x,CAR.y,83);
+    drawChassis(c,g,CAR,()=>sprite(c,this.art.sprites,0,0,0,83));
     const rotor=g.arsenal.find(s=>s.id==='orbit');
-    if(rotor){
-      for(const b of bladePositions(rotor,CAR)){
-        c.save(); c.beginPath();c.arc(CAR.x,CAR.y,b.radius,b.angle-.55,b.angle);
-        c.lineWidth=3;c.strokeStyle='#8bf5dca8';c.stroke();
-        c.translate(b.x,b.y);c.rotate(b.angle);box(c,-rotor.blade*.7,-rotor.blade,rotor.blade*1.4,rotor.blade*2,rotor.color,ink,5);
-        circle(c,0,0,3.5,ink);c.restore();
-      }
-    }
+    if(rotor) drawBlades(c,rotor,CAR);
     for (const b of g.bolts) { circle(c,b.x,b.y,4,ink); circle(c,b.x,b.y,2.5,'#ff9458'); }
-    for(const e of g.effects) {
-      c.save(); c.globalAlpha=Math.min(1,e.ttl/e.max*2);
-      if(e.kind==='burst'||e.kind==='pulse') {
-        const r=e.radius*(1-e.ttl/e.max);
-        if(e.kind==='pulse') circle(c,e.x,e.y,Math.max(.5,r),e.color,true);
-        else for(let i=0;i<6;i++) circle(c,e.x+Math.cos(i)*r,e.y+Math.sin(i)*r,2.5,e.color);
-      } else if(e.kind==='flame') {
-        c.translate(e.x,e.y);c.rotate(e.angle);
-        for(const [scale,color] of [[1,'#f47b3ac0'],[.68,'#ffbd55df'],[.32,'#fff0a9']]){
-          c.beginPath();c.moveTo(0,0);
-          for(let i=0;i<=12;i++){
-            const a=e.spread*(i/6-1)*scale, r=e.radius*(.63+.37*scale)*(.90+.1*Math.cos(3*i+e.seed));
-            c.lineTo(Math.cos(a)*r,Math.sin(a)*r);
-          }
-          c.closePath();c.fillStyle=color;c.fill();
-        }
-      } else if(e.kind==='heavy') {
-        line(c,e.x,e.y,e.tx,e.ty,'#da8543',8);line(c,e.x,e.y,e.tx,e.ty,'#fff5c9',3);
-      } else if (e.kind==='arc') {
-        let x=e.x,y=e.y;
-        for(let i=1;i<=8;i++){
-          const tx=e.x+(e.tx-e.x)*i/8+(i<8?Math.sin(i*27+e.seed)*8:0), ty=e.y+(e.ty-e.y)*i/8;
-          line(c,x,y,tx,ty,e.color,2.5); x=tx; y=ty;
-        }
-      } else {
-        const f=e.kind==='gun'||e.kind==='scatter'?1-e.ttl/e.max:0;
-        line(c,e.x+(e.tx-e.x)*f,e.y+(e.ty-e.y)*f,e.tx,e.ty,e.color,e.kind==='gun'?1.6:3);
-        circle(c,e.tx,e.ty,3,e.color);
-      }
-      c.restore();
-    }
+    for(const e of g.effects) drawEffect(c,e);
     if(g.flash>.13) {c.fillStyle='#e65e381e';c.fillRect(0,0,W,H);}
   }
   hud() {
@@ -278,7 +246,6 @@ class Session {
   }
   levels() {
     const c=this.ctx;
-    c.fillStyle='#242a2299';c.fillRect(0,0,W,H);
     box(c,16,33,368,115,'#222a25f0','#c3aa7f',8);
     label(c,'黄沙旧道',35,77,34);label(c,'选择路段 · 起始 '+weapons[this.initialWeapon].name,36,120,15,brass);
     sprite(c,this.art.sprites,0,334,92,91);

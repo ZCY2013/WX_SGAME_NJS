@@ -2,7 +2,7 @@ export const stages = [
   {name:'风蚀驿道', groups:[0,1], tip:'滚甲加速，猎犬从两翼包抄', duration:60, health:1.0, speed:.96, damage:.9, gap:[1.6,.88], tint:'#c48d410c', accent:'#edb75d',
     story:{title:'三声车铃', objective:'守住驿口，等末班车驶离卫生所。', reply:'车铃响了三声。末班车上路了。',
       radio:[
-        {speaker:'岑姨 · 末班车司机', lines:['沙墙快到卫生所了。护士刚把最后一副','担架抬上我的车。你那边听得见吗？']},
+        {speaker:'岑姨 · 末班车司机', lines:['沙墙快到卫生所了。','护士还在抬最后一副担架。','护路车，你那边听得见吗？']},
         {speaker:'阿禾 · 随车学徒', lines:['喇叭坏了，我把自行车铃拴在窗边了。','听见三声，就是人齐了。','再替我们守一会儿，好吗？']},
       ]}},
   {name:'盐壳裂谷', groups:[2,3], tip:'硬壳抗机炮，蠕虫潜沙减伤', duration:75, health:1.40, speed:1.02, damage:1, gap:[1.45,.80], tint:'#e5e7cf36', accent:'#cddabb',

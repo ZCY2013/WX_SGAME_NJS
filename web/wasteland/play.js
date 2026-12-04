@@ -48,6 +48,11 @@
   async function start() {
     try {
       session=await wasteland.createSession({ctx, base:'../../wasteland/',image:()=>new Image(),
+        get rotateLandscape(){return matchMedia('(pointer:coarse) and (max-height:600px)').matches;},
+        insets:()=>{
+          const css=getComputedStyle(canvas);
+          return Object.fromEntries(['top','right','bottom','left'].map(edge=>[edge,parseFloat(css.getPropertyValue('--safe-'+edge))||0]));
+        },
         home:()=>{location.href='../../index.html';},
         sound:name=>{
           if(!sound)sound=new Audio();

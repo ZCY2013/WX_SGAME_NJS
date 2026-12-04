@@ -69,6 +69,10 @@ export class HubScreen {
     this.texture.image = canvas;
     if (redrawHud) this.texture.needsUpdate = true;
     this.renderer.autoClear = false;
+    if (useSRGB) {
+      const gl = this.renderer.getContext(), ratio = this.renderer.getPixelRatio();
+      this.renderer.setViewport(0, 0, gl.drawingBufferWidth / ratio, gl.drawingBufferHeight / ratio);
+    }
     this.renderer.render(this.overlayScene, this.overlayCamera);
     this.sharedSki?.resume?.();
   }

@@ -25,7 +25,8 @@ async function run() {
     await page.screenshot({path:path.join(shots,'levels.png')});
     async function tap(x,y) {
       const b=await page.locator('#battle').boundingBox();
-      await page.mouse.click(b.x+x*b.width/400,b.y+y*b.height/744);
+      const scale=Math.min(b.width/400,b.height/744);
+      await page.mouse.click(b.x+(b.width-400*scale)/2+x*scale,b.y+(b.height-744*scale)/2+y*scale);
     }
     await tap(270,677);await tap(187,620);await tap(150,192);await tap(204,606);await tap(300,620);
     assert.match(await page.locator('#mission').textContent(),/选择/);
@@ -54,24 +55,74 @@ async function run() {
     await page.locator('select').selectOption('9');assert.equal(await page.locator('.record:visible').count(),10);
     await page.goto(pathToFileURL(path.join(root,'web/wasteland/index.html')).href);
     await page.waitForSelector('#loading[hidden]',{state:'attached'});
-    await page.setViewportSize({width:390,height:844});await tap(195,205);
+    await page.setViewportSize({width:390,height:844});
+    assert.deepEqual(await page.locator('#battle').boundingBox(),{x:0,y:0,width:390,height:844});
+    await tap(195,205);
     await page.waitForFunction(()=>document.querySelector('#battle').getAttribute('aria-label').includes('三声车铃'));
     await page.locator('#battle').screenshot({path:path.join(shots,'story.png')});
     await tap(78,684);
     await page.waitForFunction(()=>document.querySelector('#mission').textContent.includes('60 秒'));
     await page.screenshot({path:path.join(shots,'portrait.png')});
 
-    const mini=await browser.newPage({viewport:{width:844,height:390}});
+    const phone=await browser.newPage({viewport:{width:667,height:375},hasTouch:true,isMobile:true,deviceScaleFactor:2});
+    await phone.goto(base+'/web/wasteland/index.html');
+    await phone.waitForSelector('#loading[hidden]',{state:'attached'});
+    assert.deepEqual(await phone.locator('#battle').boundingBox(),{x:0,y:0,width:667,height:375});
+    const phoneScale=667/744;
+    await phone.touchscreen.tap(667-205*phoneScale,375/2);
+    await phone.waitForFunction(()=>document.querySelector('#battle').getAttribute('aria-label').includes('三声车铃'));
+    await phone.touchscreen.tap(667-684*phoneScale,(375-400*phoneScale)/2+78*phoneScale);
+    await phone.waitForFunction(()=>document.querySelector('#mission').textContent.includes('60 秒'));
+    await phone.close();
+
+    const mini=await browser.newPage({viewport:{width:844,height:390},deviceScaleFactor:3,hasTouch:true});
     const requested=[];mini.on('request',r=>requested.push(r.url()));mini.on('pageerror',e=>issues.push(e.message));
     await mini.goto(base+'/web/wechat.html');
     await mini.waitForFunction(()=>window.gameHub?.buttons.some(b=>b.id==='wasteland'));
     assert(!requested.some(u=>u.includes('/wasteland/')));
+    // Model a device whose getter and safe rectangle still describe the landscape lobby.
+    await mini.evaluate(()=>{
+      const current=wx.getWindowInfo;
+      wx.getWindowInfo=()=>({...current(),windowWidth:844,windowHeight:390,
+        safeArea:{left:44,right:800,top:0,bottom:369}});
+      wx.getMenuButtonBoundingClientRect=()=>({right:801,bottom:42});
+      wx.setDeviceOrientation=({complete})=>{window.completeRotation=complete;};
+    });
     const b=await mini.evaluate(()=>gameHub.buttons.find(b=>b.id==='wasteland'));
     await mini.mouse.click(b.x+b.w/2,b.y+b.h/2);
     await mini.waitForFunction(()=>gameHub.session?.panel==='levels');
     assert(requested.some(u=>u.endsWith('/wasteland/game.js')));
     assert(requested.some(u=>u.endsWith('/wasteland/sprites.png')));
     assert(requested.some(u=>u.endsWith('/wasteland/last-bus.jpg')));
+    assert.equal(await mini.evaluate(()=>gameHub.session.rotated),true);
+    await mini.setViewportSize({width:390,height:844});
+    await mini.waitForFunction(()=>gameHub.height===844);
+    await mini.evaluate(()=>window.completeRotation());
+    const layout=await mini.evaluate(()=>{
+      const s=gameHub.session, r=gameHub.world.renderer, gl=r.getContext();
+      return {width:s.width,height:s.height,rotated:s.rotated,playWidth:s.scale*400,
+        overlay:[gameHub.overlay.width,gameHub.overlay.height],viewport:Array.from(gl.getParameter(gl.VIEWPORT)),
+        buffer:[gl.drawingBufferWidth,gl.drawingBufferHeight]};
+    });
+    assert.deepEqual(layout,{width:390,height:844,rotated:false,playWidth:390,overlay:[780,1688],
+      viewport:[0,0,1170,2532],buffer:[1170,2532]});
+    // The getter catches up on window size first, then on the safe area.
+    await mini.evaluate(()=>{
+      wx.getWindowInfo=()=>({windowWidth:390,windowHeight:844,pixelRatio:3,safeArea:{left:44,right:800,top:0,bottom:369}});
+      gameHub.resize();
+    });
+    assert.equal(await mini.evaluate(()=>gameHub.session.scale*400),390);
+    await mini.evaluate(()=>{
+      wx.getWindowInfo=()=>({windowWidth:innerWidth,windowHeight:innerHeight,pixelRatio:3,safeArea:{left:0,right:390,top:47,bottom:810}});
+      wx.getMenuButtonBoundingClientRect=()=>({right:382,bottom:82});
+      gameHub.resize();
+    });
+    await mini.touchscreen.tap(195,300);
+    await mini.waitForFunction(()=>gameHub.session.panel==='story');
+    await mini.touchscreen.tap(79,750);
+    await mini.waitForFunction(()=>!gameHub.session.panel);
+    await mini.screenshot({path:path.join(shots,'phone-portrait.png')});
+    await mini.evaluate(()=>{gameHub.session.reset();gameHub.session.draw();});
     const results=await mini.evaluate(()=>{
       const s=gameHub.session, results=[];
       function press(x,y) {
@@ -126,6 +177,8 @@ async function run() {
     });
     assert(results.every(r=>r.count===18 && r.boss%10===0 && r.active && r.level===2 && r.panel==='levels'));
     await mini.evaluate(()=>gameHub.home());await mini.waitForFunction(()=>gameHub.activeId===null);
+    await mini.setViewportSize({width:844,height:390});
+    await mini.waitForFunction(()=>gameHub.width===844 && gameHub.height===390);
     assert.deepEqual(issues,[]);
     console.log('PASS lobby lazy loading, standalone file, desktop/mobile UI, five radio openings, frozen combat during dialogue, skip, catalog of 100, stage pools, upgrades, overload, boss victory, next level and direct retry');
   } finally {if(browser)await browser.close();server.close();}

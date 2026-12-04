@@ -4,11 +4,12 @@ const distance = (a, b) => Math.hypot(a.x-b.x, a.y-b.y);
 
 function trace(battle, slot, from, to, kind=slot.id, life=.16) {
   battle.effects.push({kind, x:from.x, y:from.y, tx:to.x, ty:to.y, color:slot.color,
-    seed:to.phase || 0, ttl:life, max:life});
+    seed:(to.phase || 0)+battle.time*7, width:slot.width, ttl:life, max:life});
 }
 
 function ring(battle, slot, center, radius) {
-  battle.effects.push({kind:'pulse', x:center.x, y:center.y, radius, color:slot.color, ttl:.35, max:.35});
+  const life=slot.id==='beacon' || slot.id==='frost' ? .55 : .35;
+  battle.effects.push({kind:'impact', weapon:slot.id, x:center.x, y:center.y, radius, color:slot.color, ttl:life, max:life});
 }
 
 function blast(battle, slot, center, radius, power, core=0) {
@@ -48,6 +49,8 @@ export function updateOrbit(battle, slot, origin, dt) {
     if (blades.some(b=>distance(b,e) <= slot.blade+e.size*.35)) {
       e.bladeReady=battle.time+.24;
       battle.damage(e,slot.damage,'orbit');
+      battle.effects.push({kind:'slash',x:e.x,y:e.y,angle:Math.atan2(e.y-origin.y,e.x-origin.x),
+        color:slot.color,radius:slot.blade,ttl:.20,max:.20});
     }
   }
 }
