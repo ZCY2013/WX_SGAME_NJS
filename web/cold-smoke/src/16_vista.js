@@ -173,8 +173,10 @@ const Vista = (() => {
     if (!gfx || typeof Image === 'undefined' || !url || url.startsWith('__')) return false;
     const img = new Image();
     img.onload = () => {
+      if (gfx.disposed) return;
       try {
-        const w = img.naturalWidth || 2048, h = img.naturalHeight || 1143;
+        const width = img.naturalWidth || 2048, height = img.naturalHeight || 1143;
+        const w = Math.min(width, V.photoWidth || width), h = Math.max(1, Math.round(height * w / width));
         const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
         const ctx = cv.getContext('2d'); ctx.drawImage(img, 0, 0, w, h);
         const px = ctx.getImageData(0, 0, w, h).data;

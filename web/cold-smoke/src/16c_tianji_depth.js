@@ -37,6 +37,7 @@ const TianjiDepth = (() => {
     loading = true;
     const img = new Image();
     img.onload = () => {
+      if (gfx.disposed) return;
       try {
         const w = img.naturalWidth || 1024;
         const h = img.naturalHeight || 576;

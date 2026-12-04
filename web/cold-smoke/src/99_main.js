@@ -30,7 +30,7 @@ async function boot(stage) {
   let gfx = null; const want = QS.get('backend') || (gpuFellBack() || xrOK ? 'webgl2' : null);
   /*native{*/if (self.COLD_SMOKE?.createGraphics) gfx = await self.COLD_SMOKE.createGraphics(canvas);
   else /*}native*/if (want !== 'webgl2') { try { gfx = await createGPU(canvas, { offscreen: QS.has('offscreen') }); } catch (e) { console.warn('WebGPU init failed', e); gfx = null; } }
-  if (!gfx) gfx = createGL(canvas, { xr: xrOK });
+  if (!gfx) gfx = createGL(canvas, { xr: xrOK, releaseOnExit: !!self.COLD_SMOKE?.releaseGraphics, surface: self.COLD_SMOKE?.surface });
   if (!gfx) throw new Error('这台设备的浏览器不支持 WebGL2，画面无法启动。');
   App.gfx = gfx;
   // the first time a page is opened (and after every update that changes a shader) the browser compiles every shader from scratch: on
@@ -156,7 +156,7 @@ async function bootLate(gfx) {
   const idle = () => new Promise(r => setTimeout(() => requestAnimationFrame(() => setTimeout(r, 0)), 60));
   try {
     await idle(); Sound.ensure(); App.bootT.push(['后补:声音', Math.round(performance.now())]);
-    await idle(); makeDeer(gfx);
+    await idle(); if (gfx.disposed) return; makeDeer(gfx);
     for (const p of Deer.pipes) { if (gfx.finishPipelineAsync) await gfx.finishPipelineAsync(p); else gfx.finishPipeline(p); }
     App.bootT.push(['后补:动物', Math.round(performance.now())]);
     await idle(); App.fpvOK = true;          // (the first-person body: built by its own first tick, 07d_fpv.js)
@@ -373,6 +373,7 @@ App.swap = function (place, now = QS.has('manual')) {
   tick(1 / 60, false);                           // body, lens and all that follows them are where they belong before anything is shown
   { const pl = Sky.plane, c = Render.cam.pos; if (pl && pl.on) { pl.x += c[0] - x0; pl.z += c[2] - z0; } }
   Terrain.rebuild(Render.cam.pos[0], Render.cam.pos[2]);
+  if (now === 'defer') return; // The native loading screen pumps rebuildStep and handles cancellation.
   if (now) { Terrain.rebuildStep(); if (sw.run) Game.start({ stand: true }); return; }
   App.swapping = sw; if (veil) { veil.style.transition = 'opacity .2s ease-in'; veil.classList.remove('lift'); }
 };

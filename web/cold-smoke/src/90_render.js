@@ -17,6 +17,21 @@ const Render = (() => {
     gfx.destroyTarget(shadowT); gfx.destroyTexture(smap); R.shadowRes = n;
     smap = gfx.texture({ w: n, h: n, format: 'depth', filter: 'linear', compare: true }); shadowT = gfx.target({ depth: smap }); R.shadowTex = smap;
   };
+  R.setLandscapeScale = function (scale) {
+    R.landscapeScale = scale;
+    if (!gfx || !R.W) return;
+    const w = Math.max(1, Math.round(R.W * scale)), h = Math.max(1, Math.round(R.H * scale));
+    if (R.landscape?.w === w && R.landscape?.h === h) return;
+    if (R.landscape) {
+      gfx.destroyTarget(R.landscape);
+      gfx.destroyTexture(R.landscape.color); gfx.destroyTexture(R.landscape.depth);
+      R.landscape = null;
+    }
+    if (scale < 1) R.landscape = gfx.target({
+      color: gfx.texture({ w, h, format: 'rgba16f', filter: 'linear' }),
+      depth: gfx.texture({ w, h, format: 'depth', filter: 'nearest' }),
+    });
+  };
   R.resize = function (w, h) {
     if (w === R.W && h === R.H) return;
     // Screen-space motion vectors from the old projection do not describe this viewport.
@@ -27,6 +42,7 @@ const Render = (() => {
     scene = gfx.target({ color: hdr, depth }); R.hdr = hdr; R.depth = depth; R.scene = scene;
     R.hdrOnly = gfx.target({ color: hdr });       // same colour, no depth attached: passes that read scene depth as a texture draw here
     hdrB = gfx.texture({ w, h, format: 'rgba16f', filter: 'linear' }); R.hdrOnlyB = gfx.target({ color: hdrB });   // the scene after the shutter has smeared it
+    if (R.landscapeScale) R.setLandscapeScale(R.landscapeScale);
     Post.resize(w, h); for (const f of R.onResize) f(w, h); gfx.resize();
   };
   // floating origin: GPU positions are relative to a point that only moves in 1024 m steps, so shader noise can stay periodic
@@ -149,10 +165,19 @@ const Render = (() => {
     for (const f of R.passes.pre) f(R);
   };
   R.renderView = function (eye, frustum) {
-    gfx.beginPass(scene, { color: [0, 0, 0, 0], depth: 1/*native{*/, spatialScene: !!frustum && !XR.photoMode/*}native*/ });
+    if (R.landscape) {
+      const far = R.landscape;
+      G.set([far.w, far.h, 1 / far.w, 1 / far.h], GOFF.res); gfx.setGlobals(G);
+      gfx.beginPass(far, { color: [0, 0, 0, 0], depth: 1 });
+      Terrain.draw(R.origin, smap, Sky.lut, Spray.sunTex, eye, frustum, 'far');
+      Trees.drawFar(R); Sky.draw(); gfx.endPass();
+      gfx.upscaleScene(far, scene);
+      G.set([R.W, R.H, 1 / R.W, 1 / R.H], GOFF.res); gfx.setGlobals(G);
+      gfx.beginPass(scene, {});
+    } else gfx.beginPass(scene, { color: [0, 0, 0, 0], depth: 1/*native{*/, spatialScene: !!frustum && !XR.photoMode/*}native*/ });
     for (const f of R.passes.opaque) f(R);
-    Terrain.draw(R.origin, smap, Sky.lut, Spray.sunTex, eye, frustum);
-    Sky.draw();
+    Terrain.draw(R.origin, smap, Sky.lut, Spray.sunTex, eye, frustum, R.landscape ? 'near' : null);
+    if (!R.landscape) Sky.draw();
     for (const f of R.passes.transparent) f(R);
     gfx.endPass();
     for (const f of R.passes.offscreen) f(R);

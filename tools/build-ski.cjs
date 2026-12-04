@@ -10,7 +10,7 @@ const read = file => fs.readFileSync(file, 'utf8');
 // session owns the display loop, menus and input. Use the procedural skier.
 const files = fs.readdirSync(src).filter(name =>
   /^\d.*\.js$/.test(name) && (parseInt(name) < 19 || name === '90_render.js' || name === '99_main.js') &&
-  name !== '08k_tripo.js'
+  !['08k_tripo.js', '18_sound.js', '18b_music.js'].includes(name)
 ).sort();
 const engine = files.map(name => {
   let code = read(path.join(src, name));

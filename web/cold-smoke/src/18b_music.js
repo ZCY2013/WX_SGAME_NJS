@@ -80,7 +80,7 @@ const Music = (() => {
 
   // dest: where the score goes (a tap on the engine's bus). kit: the engine's own little helpers. opt.layer: hear one layer alone (tests)
   MU.build = function (ctx, dest, opt, kit) {
-    const { gain, biq, pan, chain, H, set } = kit, SPS = MU.bpm / 15, rnd = RNG(4177), S = { log: [] };
+    const { gain, biq, pan, chain, H, set, automation } = kit, SPS = MU.bpm / 15, rnd = RNG(4177), S = { log: [] };
     const say = opt.log ? (t, s) => S.log.push([+t.toFixed(3), s]) : () => { };
     const lay = name => gain(opt.layer && opt.layer !== name ? 0 : MIX[name]);
     const osc = (type, f = 220) => { const o = ctx.createOscillator(); o.type = type; o.frequency.value = f; o.start(); return o; };
@@ -118,7 +118,7 @@ const Music = (() => {
     const padTo = (ch, t, att, rel) => {
       const bk = banks[nb ^= 1], old = banks[nb ^ 1];
       for (let i = 0; i < 4; i++) { const f = hz(ch.pad[i]); bk.v[i][0].setValueAtTime(f, t); bk.v[i][1].setValueAtTime(f, t); }
-      bk.v[4][0].setValueAtTime(hz(ch.b + 12), t); bk.g.setTargetAtTime(1, t, att); old.g.setTargetAtTime(0, t, rel);
+      bk.v[4][0].setValueAtTime(hz(ch.b + 12), t); automation.target(bk.g, 1, t, att); automation.target(old.g, 0, t, rel);
     };
     // ---- plucked and struck voices: a sine, and over its first instants a brighter tone (a partial and that partial's octave) that dies away
     // at once: the edge of the note. Both pitches are set a block early (they are only looked at once per block), on a voice long since faded
@@ -127,9 +127,9 @@ const Music = (() => {
     // ratio: which partial the edge is (2 glass, 1 a soft mallet, 3 hollow, 3.5 a bell); idx: how strong; ring: how long the note lasts
     const pluck = (V, t, f, v, ratio, idx, ring, pn, att = 0.003, hold = 0) => {
       V.c.setValueAtTime(f, t - 0.003); V.m.setValueAtTime(f * ratio, t - 0.003);
-      V.mg.setTargetAtTime(idx * 0.65, t, 0.001); V.mg.setTargetAtTime(idx * 0.05, t + 0.006, Math.max(0.03, ring * 0.35));
-      V.g.setTargetAtTime(v, t, att); V.g.setTargetAtTime(0, t + att * 4 + hold, ring);
-      if (V.p) V.p.setTargetAtTime(pn, t, 0.012);
+      automation.target(V.mg, idx * 0.65, t, 0.001); automation.target(V.mg, idx * 0.05, t + 0.006, Math.max(0.03, ring * 0.35));
+      automation.target(V.g, v, t, att); automation.target(V.g, 0, t + att * 4 + hold, ring);
+      if (V.p) automation.target(V.p, pn, t, 0.012);
     };
     const arpB = bus('arp', 1, 0.3, 0.5), arpLP = biq('lowpass', 2200, 0.5); chain(arpLP, arpB); kr(arpLP.frequency); const arpV = [0, 1, 2, 3, 4].map(() => voice(arpLP));
     const shB = bus('shim', 0.7, 0.6, 0.6), shV = [0, 1, 2, 3].map(() => voice(shB)); shB.gain.value = 1;
@@ -142,11 +142,11 @@ const Music = (() => {
     // ---- bass: a triangle and its octave; a kick that is only a falling sine
     const basB = bus('bass', 1, 0, 0), bO = bend(osc('triangle', 73)), bO2 = bend(osc('sine', 146)), bG = gain(0), bLP = biq('lowpass', 260, 0.7); chain(bO, bLP, bG, basB); chain(bO2, gain(0.22), bG); kr(bO.frequency); kr(bO2.frequency);
     const bass = (t, m, v, long) => {
-      const f = hz(m); bO.frequency.setTargetAtTime(f, t, 0.004); bO2.frequency.setTargetAtTime(f * 2, t, 0.004);
-      if (long) { bG.gain.setTargetAtTime(v, t, 0.07); bG.gain.setTargetAtTime(v * 0.55, t + 0.5, 0.9); } else { bG.gain.setTargetAtTime(v, t, 0.006); bG.gain.setTargetAtTime(v * 0.22, t + 0.03, 0.085); }
+      const f = hz(m); automation.target(bO.frequency, f, t, 0.004); automation.target(bO2.frequency, f * 2, t, 0.004);
+      if (long) { automation.target(bG.gain, v, t, 0.07); automation.target(bG.gain, v * 0.55, t + 0.5, 0.9); } else { automation.target(bG.gain, v, t, 0.006); automation.target(bG.gain, v * 0.22, t + 0.03, 0.085); }
     };
     const kikB = bus('bass', 1, 0, 0), kO = osc('sine', 50), kG = gain(0); chain(kO, kG, kikB);
-    const kick = (t, v) => { const f = kO.frequency; f.cancelScheduledValues(t); f.setValueAtTime(118, t); f.exponentialRampToValueAtTime(47, t + 0.085); kG.gain.setTargetAtTime(v, t, 0.002); kG.gain.setTargetAtTime(0, t + 0.03, 0.06); };
+    const kick = (t, v) => { const f = kO.frequency; f.cancelScheduledValues(t); f.setValueAtTime(118, t); automation.pitch(f, 47, t + 0.085); automation.target(kG.gain, v, t, 0.002); automation.target(kG.gain, 0, t + 0.03, 0.06); };
     // ---- the tone held in the air: an open interval from the chord, high, where the wind leaves room; it joins after the gain that ducks the rest
     const hO = [0, 1, 2, 3].map(i => { const o = bend(osc('sine', i < 2 ? 1319 : 1976), i & 1 ? 3 : -3); kr(o.frequency); return o; }), hG = gain(0), hS = lay('air'), hHi = gain(0.6), hB = [gain(0.5), gain(0.5)];
     chain(hO[0], hG, hS); chain(hO[1], hB[0], hG); chain(hO[2], hHi, hG); chain(hO[3], hB[1], hHi); chain(hS, gain(0.5), rv); chain(hS, gain(0.5), eq);     // (pairs a few cents apart: a lone sine in a reverb sits on whatever peak or hole the room has at its pitch)
@@ -166,13 +166,13 @@ const Music = (() => {
       if (k) {       // the landing: the chord comes up at once and bright, struck upward through the pulse's voices, the bass under it
         T.bloom = k; for (let i = 0; i < 5; i++) pluck(arpV[T.av++ % 5], t + 0.012 + i * 0.052, hz(ch.arp[i + 1]), (0.22 + 0.25 * k) * (0.75 + 0.06 * i), T.tone.ratio, T.tone.idx * 1.3, T.tone.ring * 1.6, (i - 2) * 0.22);
         pluck(shV[T.sv++ & 3], t + 0.28, hz(ch.lead[4] + 12), 0.2 + 0.25 * k, 2, 0.3, 0.5, 0);
-        if (T.wantB === 0) { set(h.bas, 0.8, t, 0.02); bass(t, ch.b, 0.3 + 0.25 * k, true); bG.gain.setTargetAtTime(0, t + 1.6, 0.5); T.tail = 2; }      // (one long note even where no bass is playing)
+        if (T.wantB === 0) { set(h.bas, 0.8, t, 0.02); bass(t, ch.b, 0.3 + 0.25 * k, true); automation.target(bG.gain, 0, t + 1.6, 0.5); T.tail = 2; }      // (one long note even where no bass is playing)
       }
     }
     function barIn(t) {
       T.nBar++; T.dwP++; T.dwB++; const p = T.wantP < T.tierP && T.dwP < 2 ? T.tierP : T.wantP, b = T.wantB < T.tierB && T.dwB < 2 ? T.tierB : T.wantB;      // (a layer that has just come in stays two bars at least)
       if (p !== T.tierP) { T.dwP = 0; say(t, 'pulse ' + p); } if (b !== T.tierB) { T.dwB = 0; say(t, 'bass ' + b); }
-      if (b) T.tail = 0; else if (T.tail === 2) T.tail = 1; else if (T.tierB || T.tail) { bG.gain.setTargetAtTime(0, t, 0.12); T.tail = 0; }
+      if (b) T.tail = 0; else if (T.tail === 2) T.tail = 1; else if (T.tierB || T.tail) { automation.target(bG.gain, 0, t, 0.12); T.tail = 0; }
       T.tierP = p; T.tierB = b;
       set(h.arp, [0, 0.85, 1, 1][p] * T.kind.a, t, p ? 0.2 : 0.5); if (b) set(h.bas, [0, 0.8, 1][b], t, 0.25); set(h.kik, b === 2 ? 1 : 0, t, 0.1);
       // every other bar the lead may take a phrase: less often when it has just spoken, more when it has kept quiet
@@ -233,7 +233,7 @@ const Music = (() => {
       say(t, 'ring ' + k);
     };
     // hitting a tree: the music flinches
-    S.crash = function (t) { if (!T.on) return; T.hush = t + 0.8; T.wantP = Math.min(T.wantP, 1); T.wantB = 0; T.tierP = Math.min(T.tierP, 1); T.tierB = 0; T.tail = 0; set(h.arp, [0, 0.85][T.tierP] * T.kind.a, t, 0.1); bG.gain.setTargetAtTime(0, t, 0.08); set(h.kik, 0, t, 0.05); say(t, 'crash'); };
+    S.crash = function (t) { if (!T.on) return; T.hush = t + 0.8; T.wantP = Math.min(T.wantP, 1); T.wantB = 0; T.tierP = Math.min(T.tierP, 1); T.tierB = 0; T.tail = 0; set(h.arp, [0, 0.85][T.tierP] * T.kind.a, t, 0.1); automation.target(bG.gain, 0, t, 0.08); set(h.kik, 0, t, 0.05); say(t, 'crash'); };
 
     // ---- every frame. s: the engine's snapshot of the skier; E: how hard the edges are moving snow; side: which side it flies to
     S.update = function (s, t, E, side) {
@@ -245,7 +245,7 @@ const Music = (() => {
         T.on = true; T.pos = T.next = T.abs = T.step = T.bar = T.chord = 0; T.wantP = T.wantB = T.tierP = T.tierB = T.carve = T.bloom = T.hush = T.fly = T.tail = 0; T.ph = null;
         T.set = T.want; T.sp = s.speed; h.out.v = NaN; say(t, 'start');
       }
-      else if (!live && T.on) { T.on = false; T.d = 0; T.full = false; set(h.out, 0, t, 0.3); for (const b of banks) b.g.setTargetAtTime(0, t, 0.3); bG.gain.setTargetAtTime(0, t, 0.1); say(t, 'stop'); }
+      else if (!live && T.on) { T.on = false; T.d = 0; T.full = false; set(h.out, 0, t, 0.3); for (const b of banks) automation.target(b.g, 0, t, 0.3); automation.target(bG.gain, 0, t, 0.1); say(t, 'stop'); }
       if (!T.on) return;
       // what the skier is doing, as the few slow numbers the score listens to
       const kd = T.kind = KIND[s.kind] || KIND.bowl; T.sp = damp(T.sp, s.speed, 1.5, dt);
@@ -257,7 +257,7 @@ const Music = (() => {
       // time running slow pulls every pitch flat and closes the sound: as much of it as the flight has taken of the music (a small hop that
       // the clock slows a touch for leaves the score alone)
       const ts = lerp(1, tsR, smooth(0.15, 0.6, T.d));
-      const sg = 1200 * Math.log2(ts) * MU.sag; if (Math.abs(sg - T.sag) > 1.5 || (!sg && T.sag)) { T.sag = sg; for (const b of bent) b[0].setTargetAtTime(b[1] + sg, t, 0.04); }
+      const sg = 1200 * Math.log2(ts) * MU.sag; if (Math.abs(sg - T.sag) > 1.5 || (!sg && T.sag)) { T.sag = sg; for (const b of bent) automation.target(b[0], b[1] + sg, t, 0.04); }
       const hush = t < T.hush ? 0.6 : 0, dk = Math.max(T.d, hush), vk = sat(T.sp / 34), tn = T.tone;
       set(h.duck, lerp(1, 0.17, dk), t, dk > 0 ? 0.05 : 0.035); set(h.lp, 9000 * Math.pow(0.04, dk) * Math.pow(ts, 0.7), t, dk > 0 ? 0.07 : 0.04);
       set(h.rvIn, lerp(1, 0.1, T.d), t, 0.05); set(h.held, T.full ? 0.07 : 0, t, T.full ? 0.3 : 0.12);

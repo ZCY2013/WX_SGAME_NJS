@@ -152,9 +152,23 @@ const Terrain = (() => {
       const idx = [], tiles = [];
       for (let z = 0; z < G; z += 32) for (let x = 0; x < G; x += 32) {
         const first = idx.length;
-        for (let j = z; j < z + 32; j++) for (let i = x; i < x + 32; i++) {
-          if (i >= hx0 && i < hx1 && j >= hz0 && j < hz1) continue;
-          const a = j * (G + 1) + i; idx.push(a, a + G + 1, a + 1, a + 1, a + G + 1, a + G + 2);
+        const stride = G + 1, block = hx1 > hx0 ? T.ringBlock || 1 : 1;
+        for (let j = z; j < z + 32; j += block) for (let i = x; i < x + 32; i += block) {
+          const outside = i + block <= hx0 || i >= hx1 || j + block <= hz0 || j >= hz1;
+          if (block > 1 && outside) {
+            // Match every boundary vertex, including the finer clipmap ring and adjacent tiles.
+            const a = j * stride + i, center = a + block / 2 * (stride + 1);
+            for (let n = 0; n < block; n++) {
+              const top = a + n, bottom = top + block * stride, left = a + n * stride, right = left + block;
+              idx.push(center, top + 1, top, center, bottom, bottom + 1,
+                center, left, left + stride, center, right + stride, right);
+            }
+          } else {
+            for (let y = j; y < j + block; y++) for (let x0 = i; x0 < i + block; x0++) {
+              if (x0 >= hx0 && x0 < hx1 && y >= hz0 && y < hz1) continue;
+              const a = y * stride + x0; idx.push(a, a + stride, a + 1, a + 1, a + stride, a + stride + 1);
+            }
+          }
         }
         if (idx.length > first) tiles.push({ x: x + 16 - G / 2, z: z + 16 - G / 2, first });
       }
@@ -382,7 +396,12 @@ const Terrain = (() => {
     const t0 = performance.now();
     if (c && fromCache(camX, camZ, c)) { T.fillMs = ['cache', T.fromCache, Math.round(performance.now() - t0)]; return; }
     T.fromCache = 0;
-    if (!Par.ok || !T.preP) { T.update(camX, camZ, true); return; }
+    if (!Par.ok || !T.preP) {
+      if (!T.yieldFill) { T.update(camX, camZ, true); return; }
+      T.rebuild(camX, camZ);
+      while (!T.rebuildStep(8)) await T.yieldFill();
+      return;
+    }
     await T.preP; const t1 = performance.now();
     dropQueue();
     for (const L of T.levels) { target(L, camX, camZ); L.cx = tgt[0]; L.cz = tgt[1]; L.valid = true; fillFromPre(L); }
@@ -486,13 +505,15 @@ const Terrain = (() => {
   // not drawn. Measured on the user's iPhone the terrain is a quarter to a third of the frame; behind and beside the camera is most of it
   if (typeof Variants !== 'undefined') Variants.def('tcull', '地形裁剪', [['a', '整圈都画'], ['b', '只画看得见的块']], 'b');
   const viewTan = { L: 0, R: 0, B: 0, T: 0 };
-  T.draw = function (origin, shadowTex, skyTex, sunTau, eye, frustum) {
+  let farTracks;
+  T.draw = function (origin, shadowTex, skyTex, sunTau, eye, frustum, band) {
     if (!frustum && typeof Render !== 'undefined' && Render.cam && (typeof Variants === 'undefined' || Variants.val.tcull !== 'a')) {
       const ty = Math.tan(Render.cam.fovY / 2), tx = ty * Render.W / Render.H;
       viewTan.L = -tx; viewTan.R = tx; viewTan.B = -ty; viewTan.T = ty; eye = Render.cam; frustum = viewTan;
     }
     const planes = groundWedge(eye, frustum);
-    const Tu = Tracks.frame(), L0 = T.levels[0], pc = PATCH.m * 2; let amp = 0, X0 = 0, Z0 = 0;
+    const Tu = band === 'near' ? farTracks : Tracks.frame(), L0 = T.levels[0], pc = PATCH.m * 2; let amp = 0, X0 = 0, Z0 = 0;
+    if (band === 'far') farTracks = Tu;
     // the fine patch is snapped to the cells of the finest level, which must lie whole and unblended under it: a free camera that has taken
     // the terrain far from the skier gets the tracks as light only (amp fades the relief out before that happens)
     if (Tu.on && L0.valid) {
@@ -500,15 +521,17 @@ const Terrain = (() => {
       amp = smooth(43, 37, Math.max(Math.abs(X0 - L0.cx), Math.abs(X0 + pc - L0.cx), Math.abs(Z0 - L0.cz), Math.abs(Z0 + pc - L0.cz)));
     }
     // (Variants 'rock': how far toward the banded rock, and how much of it; eased over a few frames so a switch dissolves rather than jumps)
-    const rv = rockV(); uni.pt[0] += clamp(rv[0] - uni.pt[0], -0.08, 0.08); uni.pt[1] += clamp(rv[1] - uni.pt[1], -0.01, 0.01);
+    if (band !== 'near') {
+      const rv = rockV();
+      uni.pt[0] += clamp(rv[0] - uni.pt[0], -0.08, 0.08); uni.pt[1] += clamp(rv[1] - uni.pt[1], -0.01, 0.01);
+      Object.assign(uni, SnowLook.frame(origin, typeof Render !== 'undefined' && Render.cam ? Render.cam.pos : [Tu.pc[0], 0, Tu.pc[1]]));
+    }
     uni.pt[2] = X0 * 0.5 - origin[0]; uni.pt[3] = Z0 * 0.5 - origin[2]; uni.pk[0] = Tu.pc[0] - origin[0]; uni.pk[1] = Tu.pc[1] - origin[2]; uni.pk[2] = Tu.D; uni.pk[3] = amp;
     T.lift[0] = Tu.D * amp; T.lift[1] = Tu.tb ? Tu.tb[3] : 0;      // (for whatever else lies on the snow: Gates' dye and lamplight take the same lift)
-    // (Variants 'snowr': which parts of the new snow are on, and the run's lie down the hill from the camera)
-    Object.assign(uni, SnowLook.frame(origin, typeof Render !== 'undefined' && Render.cam ? Render.cam.pos : [Tu.pc[0], 0, Tu.pc[1]]));
     uni.tk = Tu.tk; uni.tb = Tu.tb; uni.sa0 = Tu.sa0; uni.sa1 = Tu.sa1; uni.sa2 = Tu.sa2; uni.sb0 = Tu.sb0; uni.sb1 = Tu.sb1; uni.sb2 = Tu.sb2; uni.la0 = Tu.la0; uni.la1 = Tu.la1; uni.lb0 = Tu.lb0; uni.lb1 = Tu.lb1;
     const tex = (L, Lc) => ({ tH: L.hTex, tHc: Lc.hTex, tN: L.nTex, tNc: Lc.nTex, tS: L.sTex, tSc: Lc.sTex, tSnow: Tex.snow, tSnowF: Tex.snowFine, tNoise: Tex.noise, tDetail: Tex.detail, tShadow: shadowTex, tSky: skyTex, tSunTau: sunTau || Tex.black, tTrk: Tracks.near, tTrkL: Tracks.light, tTrkF: Tracks.far });
     // (the patch first: the cells let down beneath it are then never shaded. Level -1 tells the vertex stage which mesh this is)
-    if (amp > 0) {
+    if (amp > 0 && band !== 'far') {
       const Lc = setLevelUniforms(L0, origin);
       uni.p[1] = -1; uni.tc[0] = X0 & 255; uni.tc[1] = Z0 & 255; uni.tc[2] = ((X0 / 2) % 256 + 256) % 256; uni.tc[3] = ((Z0 / 2) % 256 + 256) % 256;
       // (M.lv.w: one quad of the patch in cells of the finest level. The levels' own meshes, which read it as something else, set it again)
@@ -516,6 +539,7 @@ const Terrain = (() => {
       gfx.draw(pipe, { u: uni, tex: tex(L0, Lc), vb: [pm.vb], ib: pm.ib, count: pm.n });
     }
     for (const L of T.levels) {
+      if (band === 'far' && L.l === 0 || band === 'near' && L.l !== 0) continue;
       const Lc = setLevelUniforms(L, origin), r = ringFor(L);
       drawGrid(L, r, { u: uni, tex: tex(L, Lc), vb: [vb], ib: r.ib }, planes);
     }

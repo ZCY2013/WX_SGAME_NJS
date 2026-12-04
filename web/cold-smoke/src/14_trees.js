@@ -100,7 +100,14 @@ const TreeModel = (() => {
   let pillows = null;
   function makePillows() {
     const t0 = performance.now(); pillows = [];
-    for (let cls = 0; cls < 3; cls++) { pillows.push([]); for (let w = 0; w < NP; w++) { const P = pillowField(cls, 211 + cls * 31 + w * 7, w < 3 ? 0 : w === 3 ? 0.55 : 1); pillows[cls].push([pillowMesh(P, CELL[cls]), pillowLow(P, GRID[cls][0], GRID[cls][1])]); } }
+    for (let cls = 0; cls < 3; cls++) {
+      pillows.push([]);
+      for (let w = 0; w < NP; w++) {
+        const P = pillowField(cls, 211 + cls * 31 + w * 7, w < 3 ? 0 : w === 3 ? 0.55 : 1);
+        const low = pillowLow(P, GRID[cls][0], GRID[cls][1]);
+        pillows[cls].push([M.compact ? low : pillowMesh(P, CELL[cls]), low]);
+      }
+    }
     M.protoMs = performance.now() - t0;
   }
 
@@ -246,7 +253,11 @@ const TreeModel = (() => {
       return out;
     }
     if (!pillows) makePillows();
-    for (let v = 0; v < M.NV; v++) { out.push([build(v, 0), build(v, 1)]); M.kinds[v] = out[v][0].S; }
+    for (let v = 0; v < M.NV; v++) {
+      const low = build(v, 1);
+      out.push([M.compact ? low : build(v, 0), low]);
+      M.kinds[v] = out[v][0].S;
+    }
     M.buildMs = performance.now() - t0;
     return out;
   };
@@ -307,7 +318,8 @@ const Trees = (() => {
       meshes.push([]); grp.push([]);
       for (let l = 0; l < 2; l++) {
         const m = all[v][l];
-        meshes[v].push({ vb: gfx.buffer(m.V, 'vertex'), ib: gfx.buffer(m.I, 'index'), count: m.ni });
+        meshes[v].push(l && m === all[v][0] ? meshes[v][0] :
+          { vb: gfx.buffer(m.V, 'vertex'), ib: gfx.buffer(m.I, 'index'), count: m.ni });
         const cap = l ? CAP1() : CAP0(), cpu = new Float32Array(cap * 16), gcpu = new Float32Array(GCAP * 16);
         grp[v].push({ cap, cpu, buf: gfx.buffer(cpu, 'vertex', true), n: 0, solid: 0, gcpu, gbuf: gfx.buffer(gcpu, 'vertex', true), gn: 0 });
         T.stats.tris += m.ni / 3;
@@ -989,7 +1001,10 @@ const Trees = (() => {
     if (!T.enabled || !baked) return;
     const tex = { tDetail: Tex.detail, tShadow: R.shadowTex, tSky: Sky.lut }, gp = gust()[0], kU = bodyU();
     for (let l = 0; l < 2; l++) for (let v = 0; v < T.NV; v++) { const g = grp[v][l], m = meshes[v][l]; if (g.solid) gfx.draw(pipe, { u: { p: [gp, HWV[v], v, vary() ? 1 : 0], k: kU }, tex, vb: [m.vb, g.buf], ib: m.ib, count: m.count, instances: g.solid }); }
-    if (nFar) {
+    if (!R.landscape) T.drawFar(R);
+  };
+  T.drawFar = function (R) {
+    if (T.enabled && baked && nFar) {
       const L3 = Terrain.levels && Terrain.levels[3], xf = L3 ? Terrain.sunBinding(R.origin, 3).xf : [0, 0, 0, 0];
       gfx.draw(pipeCard, { u: { t: [xf[0], xf[1], xf[2], L3 ? 1 : 0], q: [vary() ? 1 : 0, 0, 0, 0] }, tex: { tA: atlasA, tB: atlasB, tShadow: R.shadowTex, tSky: Sky.lut, tDen: L3 ? L3.nTex : Tex.black }, vb: [farBuf], count: 2 * NSEG + 2, instances: nFar });
     }

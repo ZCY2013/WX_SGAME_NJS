@@ -44,6 +44,18 @@ const executablePath = process.env.GAME_BROWSER || path.join(process.env['Progra
     mini.on('pageerror', e => errors.push(e.message));
     mini.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
     await mini.addInitScript(() => {
+      window.unsupportedUnpackCalls = 0;
+      for (const api of [window.WebGLRenderingContext, window.WebGL2RenderingContext]) {
+        if (!api) continue;
+        const pixelStorei = api.prototype.pixelStorei;
+        api.prototype.pixelStorei = function (parameter, value) {
+          if (parameter === 0x9243) { // UNPACK_COLORSPACE_CONVERSION_WEBGL
+            window.unsupportedUnpackCalls++;
+            throw new Error('UNPACK_COLORSPACE_CONVERSION_WEBGL is not supported in wechat');
+          }
+          return pixelStorei.call(this, parameter, value);
+        };
+      }
       window.observedAudio = new Set();
       window.playedAudio = new Set();
       const play = HTMLMediaElement.prototype.play;
@@ -57,6 +69,7 @@ const executablePath = process.env.GAME_BROWSER || path.join(process.env['Progra
     });
     await mini.goto(url + '/web/wechat.html');
     await mini.waitForFunction(() => window.gameHub?.buttons.length === 6 && gameHub.covers.size === 6);
+    assert.equal(await mini.evaluate(() => window.unsupportedUnpackCalls), 0, 'lobby texture uploads support WeChat WebGL');
     await mini.screenshot({ path: path.join(shots, 'minigame-lobby.png') });
     async function tap(rect) {
       await mini.mouse.click(rect.x + rect.w / 2, rect.y + rect.h / 2);
@@ -202,6 +215,7 @@ const executablePath = process.env.GAME_BROWSER || path.join(process.env['Progra
     await mini.setViewportSize({ width: 390, height: 844 });
     await mini.waitForFunction(() => gameHub.buttons[2].y > gameHub.buttons[0].y);
     await mini.screenshot({ path: path.join(shots, 'minigame-lobby-portrait.png') });
+    assert.equal(await mini.evaluate(() => window.unsupportedUnpackCalls), 0, 'vehicle textures support WeChat WebGL');
     await mini.close();
 
     await page.addInitScript(() => { window.requestAnimationFrame = callback => { window.tick = callback; }; });

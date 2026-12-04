@@ -36,7 +36,7 @@ export default class GameHub {
     wx.onShow(() => { this.hidden = false; this.session?.show(); this.resize(); });
     wx.onWindowResize?.(() => this.resize());
     wx.onMemoryWarning?.(() => {
-      if (this.activeId !== 'ski' && !this.loading) this.releaseSki();
+      if (this.activeId === 'ski') this.session.memoryWarning();
     });
     GameGlobal.gameHub = this;
     requestAnimationFrame(time => this.loop(time));
@@ -124,11 +124,14 @@ export default class GameHub {
     const pending = { name: 'ski', title: '雪迹', progress: 0, stage: '' };
     this.loading = pending;
     const cancelled = () => this.loading !== pending;
+    let surface;
     try {
       if (!await this.loadPackage('ski', pending)) return;
       let session = this.sessions.get('ski');
       if (!session) {
+        surface = this.world.shareSkiContext();
         session = await GameGlobal.ski.createSession({ ctx: this.ctx, cancelled, downloadSubpackage,
+          surface,
           progress: (fraction, label) => { if (label) pending.stage = label + ' ' + Math.round(fraction * 100) + '%'; },
         });
         if (cancelled()) { session.dispose(); return; }
@@ -139,6 +142,7 @@ export default class GameHub {
       this.resize();
       this.loading = null;
     } catch (err) {
+      surface?.release();
       if (!cancelled()) {
         this.fail(err);
         if (/WebGL2/i.test(err?.message || '')) this.error = '此设备暂不支持雪迹所需的 WebGL2。';
@@ -151,6 +155,7 @@ export default class GameHub {
     this.loading = null;
     const wasDefense = this.activeId === 'wasteland';
     this.session?.hide();
+    if (this.activeId === 'ski') this.releaseSki();
     this.activeId = null;
     if (wasDefense) wx.setDeviceOrientation?.({ value: 'landscape', complete: () => this.resize() });
     this.returnTouches.clear();
@@ -160,14 +165,13 @@ export default class GameHub {
   fail(error) {
     console.error(error);
     const pending = this.loading;
-    const failedSki = this.activeId === 'ski';
     this.home();
-    if (failedSki) this.releaseSki();
     const reason = error?.message === '分包下载超时' ? '下载超时' : '分包加载失败';
     this.error = pending?.download ? pending.title + reason + '，点游戏重试。' : '暂时无法启动，请重新选择游戏。';
   }
 
   releaseSki() {
+    this.world.releaseBackground();
     this.sessions.get('ski')?.dispose();
     this.sessions.delete('ski');
   }
@@ -175,10 +179,13 @@ export default class GameHub {
   resize() {
     const info = wx.getWindowInfo ? wx.getWindowInfo() : wx.getSystemInfoSync();
     this.width = info.windowWidth; this.height = info.windowHeight;
-    this.overlay.width = Math.round(this.width * PIXEL_RATIO);
-    this.overlay.height = Math.round(this.height * PIXEL_RATIO);
-    this.ctx.setTransform(PIXEL_RATIO, 0, 0, PIXEL_RATIO, 0, 0);
-    this.world.resize(this.width, this.height, PIXEL_RATIO);
+    this.staticFrame = null;
+    const ratio = PIXEL_RATIO;
+    const pixelsWide = Math.round(this.width * ratio), pixelsHigh = Math.round(this.height * ratio);
+    if (this.overlay.width !== pixelsWide) this.overlay.width = pixelsWide;
+    if (this.overlay.height !== pixelsHigh) this.overlay.height = pixelsHigh;
+    this.ctx.setTransform(this.overlay.width / this.width, 0, 0, this.overlay.height / this.height, 0, 0);
+    this.world.resize(this.width, this.height, ratio);
     this.session?.resize(this.width, this.height);
   }
 
@@ -283,20 +290,33 @@ export default class GameHub {
   }
 
   loop(time) {
-    if (!this.hidden) {
+    if (!Number.isFinite(time)) time = Date.now();
+    const staticFrame = this.loading ? [this.loading.name, this.loading.progress, this.loading.stage].join('|') :
+      !this.activeId ? ['home', this.covers.size, this.error].join('|') : null;
+    if (staticFrame !== null && staticFrame === this.staticFrame) {
+      requestAnimationFrame(next => this.loop(next));
+      return;
+    }
+    if (!this.hidden && (this.loading || !this.session?.shouldRender || this.session.shouldRender(time))) {
       try {
+        this.staticFrame = staticFrame;
         const c = this.ctx;
-        c.clearRect(0, 0, this.width, this.height);
+        const ski = !this.loading && this.activeId === 'ski' ? this.session : null;
+        let frame;
+        if (!ski) c.clearRect(0, 0, this.width, this.height);
         if (this.loading) this.drawLoading();
         else if (this.activeId === 'wasteland') this.session.frame(time);
         else if (this.session) {
-          this.session.frame(time);
+          frame = this.session.frame(time);
           this.session.drawOverlay?.(this, this.activeCard);
           const b = this.homeButton();
-          rounded(c, b.x, b.y, b.w, b.h, 18, '#173F47');
-          this.label('返回大厅', b.x + b.w / 2, b.y + b.h / 2, 14, '#FFFFFF', 'center');
+          if (!ski || frame.redrawHud) {
+            rounded(c, b.x, b.y, b.w, b.h, 18, '#173F47');
+            this.label('返回大厅', b.x + b.w / 2, b.y + b.h / 2, 14, '#FFFFFF', 'center');
+          }
         } else { this.world.render(); this.drawHome(); }
-        this.world.present(this.overlay, this.activeId === 'wasteland');
+        if (ski?.present) ski.present(this.overlay, frame);
+        else this.world.present(this.overlay, this.activeId === 'wasteland', ski?.sceneCanvas, frame?.redrawScene, frame?.redrawHud);
       } catch (error) { this.fail(error); }
     }
     requestAnimationFrame(next => this.loop(next));

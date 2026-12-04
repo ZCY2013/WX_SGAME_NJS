@@ -150,6 +150,10 @@ const Sound = (() => {
 
   // ---- the instrument: build it on a context (the live one, or an offline one for tests), then feed it the skier's state
   A.build = function (ctx, opt = {}) {
+    const automation = opt.automation || {
+      target(param, value, start, tau) { param.setTargetAtTime(value, start, tau); },
+      pitch(param, value, end) { param.exponentialRampToValueAtTime(value, end); },
+    };
     const M = material(ctx), sr = ctx.sampleRate, R = { ctx, t: 0 };
     const gain = (v = 0) => { const g = ctx.createGain(); g.gain.value = v; return g; };
     const biq = (type, f, Q = 0.707, dB = 0) => { const b = ctx.createBiquadFilter(); b.type = type; b.frequency.value = f; b.Q.value = Q; b.gain.value = dB; return b; };
@@ -158,8 +162,8 @@ const Sound = (() => {
     const chain = (...n) => { for (let i = 0; i < n.length - 1; i++) n[i].connect(n[i + 1]); return n[n.length - 1]; };
     // parameters are only touched when their target has moved
     const H = p => ({ p, v: NaN });
-    const set = (h, v, t, tau = 0.045) => { if (!h.p) return; if (Math.abs(v - h.v) <= 0.006 * Math.max(Math.abs(v), Math.abs(h.v), 0.02)) return; h.v = v; h.p.setTargetAtTime(v, t, tau); };
-    const hit = (g, t, peak, att, hold, dec) => { const p = g.gain; p.cancelScheduledValues(t); p.setTargetAtTime(peak, t, att); p.setTargetAtTime(0, t + hold, dec); };
+    const set = (h, v, t, tau = 0.045) => { if (!h.p) return; if (Math.abs(v - h.v) <= 0.006 * Math.max(Math.abs(v), Math.abs(h.v), 0.02)) return; h.v = v; automation.target(h.p, v, t, tau); };
+    const hit = (g, t, peak, att, hold, dec) => { const p = g.gain; p.cancelScheduledValues(t); automation.target(p, peak, t, att); automation.target(p, 0, t + hold, dec); };
 
     const out = gain(0), comp = ctx.createDynamicsCompressor(), bus = gain(1);
     comp.threshold.value = -15; comp.knee.value = 10; comp.ratio.value = 3.5; comp.attack.value = 0.004; comp.release.value = 0.16;
@@ -217,7 +221,7 @@ const Sound = (() => {
     let Islow = 0, Ifall = 0, con = 0, latPrev = 0, loadPrev = 1, chirpT = -1, nChirp = 0, loadS = 1;
     // ---------------- the score (18b_music.js) plays into the same bus: the mute, the taps and the offline test cover it, and the compressor
     // lets a loud scrape or a landing push it down
-    const mus = R.music = typeof Music !== 'undefined' && opt.music !== false ? Music.build(ctx, tap('music'), opt, { gain, biq, pan, chain, H, set }) : null;
+    const mus = R.music = typeof Music !== 'undefined' && opt.music !== false ? Music.build(ctx, tap('music'), opt, { gain, biq, pan, chain, H, set, automation }) : null;
 
     R.fade = (v, t, tau = 0.25) => { h.out.v = NaN; set(h.out, v, t, tau); };
     R.chirp = (t, amp, pn, rate = 1) => {
@@ -227,14 +231,14 @@ const Sound = (() => {
     };
     R.land = (v, t) => {
       const k = sat(v / 5.5);
-      th.frequency.cancelScheduledValues(t); th.frequency.setValueAtTime(lerp(92, 128, k), t); th.frequency.exponentialRampToValueAtTime(42, t + 0.17);
+      th.frequency.cancelScheduledValues(t); th.frequency.setValueAtTime(lerp(92, 128, k), t); automation.pitch(th.frequency, 42, t + 0.17);
       hit(thG, t, 0.12 + 0.3 * k, 0.003, 0.022, 0.075); hit(crG, t, 1.3 * (0.3 + 0.7 * k), 0.002, 0.03, 0.055); hit(spG, t + 0.015, 0.5 * k, 0.012, 0.09, 0.17);
       R.chirp(t + 0.012, 0.35 + 0.5 * k, 0, 0.9);
     };
     R.brush = (t, side, hard) => {         // boughs: a swish, twigs ticking, then the snow they held sifting down
-      if (brPan.pan) { brPan.pan.setTargetAtTime(side * 0.6, t, 0.01); spPan.pan.setTargetAtTime(side * 0.5, t, 0.01); }
+      if (brPan.pan) { automation.target(brPan.pan, side * 0.6, t, 0.01); automation.target(spPan.pan, side * 0.5, t, 0.01); }
       hit(brG, t, hard ? 0.6 : 0.25, 0.012, 0.07, 0.11); hit(spG, t + 0.05, hard ? 0.4 : 0.18, 0.03, 0.22, 0.32);
-      if (hard) { th.frequency.cancelScheduledValues(t); th.frequency.setValueAtTime(70, t); th.frequency.exponentialRampToValueAtTime(38, t + 0.2); hit(thG, t, 0.4, 0.004, 0.03, 0.09); hit(crG, t, 1.4, 0.002, 0.04, 0.08); if (mus) mus.crash(t); }
+      if (hard) { th.frequency.cancelScheduledValues(t); th.frequency.setValueAtTime(70, t); automation.pitch(th.frequency, 38, t + 0.2); hit(thG, t, 0.4, 0.004, 0.03, 0.09); hit(crG, t, 1.4, 0.002, 0.04, 0.08); if (mus) mus.crash(t); }
     };
     // boughs dragged along the body (version b of 'tpass'): one of the rustles, from the side the tree is on, a little faster at speed
     let nRus = 0;
@@ -252,12 +256,12 @@ const Sound = (() => {
     R.down = (t, v, airT) => { if (mus) mus.down(t, v, airT); };
     R.ring = (t, k, fin, side) => { if (mus) mus.ring(t, k, fin, side); };          // (92_rings.js: through a ring)
     R.hoof = (t, amp, pn) => {             // a pair of hooves driving into the snow: a soft thump and the crust giving
-      if (hfP.pan) hfP.pan.setTargetAtTime(pn, t, 0.02); R.hoofs = (R.hoofs || 0) + 1;
+      if (hfP.pan) automation.target(hfP.pan, pn, t, 0.02); R.hoofs = (R.hoofs || 0) + 1;
       hit(hfG, t, 1.5 * amp, 0.004, 0.018, 0.05); hit(hcG, t + 0.004, 0.36 * amp, 0.004, 0.022, 0.06);
     };
     R.pass = (t, side, amp, sp) => { R.passes = (R.passes || 0) + 1;        // a trunk goes by: the air between it and the ear is squeezed for an instant
       const k = side > 0 ? 1 : 0, f = psF[k].frequency, f0 = 700 + 38 * sp;
-      f.cancelScheduledValues(t); f.setValueAtTime(f0 * 1.5, t); f.exponentialRampToValueAtTime(f0 * 0.7, t + 0.16);
+      f.cancelScheduledValues(t); f.setValueAtTime(f0 * 1.5, t); automation.pitch(f, f0 * 0.7, t + 0.16);
       hit(psG[k], t, amp, 0.022, 0.035, 0.06);
     };
 
@@ -333,20 +337,28 @@ const Sound = (() => {
     clearTimeout(wakeTimer); wakeTimer = null;
     const ctx = A.ctx;
     if (!ctx || !A.unlocked || ctx.state === 'closed') return;
-    A.rig.fade(wantsSound() ? A.level : 0, ctx.currentTime, tau);
+    const fade = () => {
+      const now = ctx.currentTime;
+      if (!Number.isFinite(now) || now < 0) return false;
+      A.rig.fade(wantsSound() ? A.level : 0, now, tau);
+      return true;
+    };
+    let faded = fade();
     if (!wantsSound()) return;
     // On return from another app WebKit may say "running" before the audio clock
     // actually advances. Probe only during recovery; never poll the skiing loop.
     let cycled = false;
     function wake(attempt) {
       const before = ctx.currentTime;
-      if (ctx.state !== 'running') ctx.resume().catch(() => {});
+      if (ctx.state !== 'running') Promise.resolve(ctx.resume()).catch(() => {});
       wakeTimer = setTimeout(() => {
         wakeTimer = null;
-        if (!wantsSound() || ctx.state === 'closed' || (ctx.state === 'running' && ctx.currentTime > before)) return;
+        if (!wantsSound() || ctx.state === 'closed') return;
+        if (!faded) faded = fade();
+        if (ctx.state === 'running' && ctx.currentTime > before) return;
         if (!cycled && ctx.state === 'running') {
           cycled = true;
-          ctx.suspend().then(() => { if (wantsSound()) return ctx.resume(); }).catch(() => {});
+          Promise.resolve(ctx.suspend()).then(() => { if (wantsSound()) return ctx.resume(); }).catch(() => {});
         }
         if (attempt < 3) wake(attempt + 1);
       }, 250 * 2 ** attempt);
@@ -357,7 +369,7 @@ const Sound = (() => {
   A.ensure = function () { if (A.inited) return; A.inited = true; A.init(); };
   A.init = function () {
     const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
-    try { A.ctx = new AC({ latencyHint: 'interactive' }); A.rig = A.build(A.ctx); } catch (e) { console.warn('audio unavailable', e); A.ctx = null; A.rig = null; return; }
+    try { A.ctx = new AC({ latencyHint: 'interactive' }); A.rig = A.build(A.ctx, { automation: window.COLD_SMOKE?.audioAutomation }); } catch (e) { console.warn('audio unavailable', e); A.ctx = null; A.rig = null; return; }
     // going to the background: fade first (a clock stopped dead leaves a click, and a chord cut off in mid-air sounds like a fault), then stop;
     // coming back: start the clock, then come up again
     document.addEventListener('visibilitychange', () => {
@@ -376,7 +388,14 @@ const Sound = (() => {
     try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) { }
     A.refresh(0.5);
   };
-  A.kick = function () { if (!A.rig || Game.s.dp !== undefined) return; const t = A.now(); A.rig.chirp(t + 0.06, 0.5, -0.25, 0.9); setTimeout(() => { if (A.rig) A.rig.chirp(A.now(), 0.42, 0.25, 1.0); }, 430); };      // pushing off: two strides (a start made with the poles is heard through its `pole` events instead)
+  function canPlay() {
+    if (!A.rig) return false;
+    if (!window.COLD_SMOKE?.audioAutomation) return true;
+    const now = A.ctx.currentTime;
+    return wantsSound() && Number.isFinite(now) && now >= 0 &&
+      !['suspended', 'interrupted', 'closed'].includes(A.ctx.state);
+  }
+  A.kick = function () { if (!canPlay() || Game.s.dp !== undefined) return; const t = A.now(); A.rig.chirp(t + 0.06, 0.5, -0.25, 0.9); setTimeout(() => { if (canPlay()) A.rig.chirp(A.now(), 0.42, 0.25, 1.0); }, 430); };      // pushing off: two strides (a start made with the poles is heard through its `pole` events instead)
   A.setOn = function (on) { A.on = on; A.refresh(); };
   A.now = () => A.ctx.currentTime + 0.012;
   A.snapshot = function () {
@@ -397,7 +416,7 @@ const Sound = (() => {
     return { T: fl && fl.on && fl.pred > 0 ? fl.pred : T + S.airT, H };
   };
   A.frame = function () {
-    if (!A.rig) return; const t = A.now(), S = Game.s;
+    if (!canPlay()) return; const t = A.now(), S = Game.s;
     A.rig.update(A.snapshot(), t);
     // trunks going by: when the skier comes to a new row of tree cells, the nearest trunk on either side of that row is given its moment,
     // timed for the instant it draws level
@@ -415,7 +434,7 @@ const Sound = (() => {
     }
   };
   A.event = function (ev) {
-    if (!A.rig) return; const t = A.now(), S = Game.s;
+    if (!canPlay()) return; const t = A.now(), S = Game.s;
     if (ev.type === 'land') { A.rig.down(t, ev.v, ev.airT); if (ev.airT > 0.14 || ev.v > 1.6) A.rig.land(ev.v * (ev.airT > 0.14 ? 1 : 0.5), t); }
     else if (ev.type === 'takeoff') { const f = A.flight(); A.rig.takeoff(t, f.T, f.H); }
     else if (ev.type === 'pole') A.rig.pole(t);

@@ -69,7 +69,7 @@ const Quality = (() => {
   Q.decide = function () {
     const qs = new URLSearchParams(location.search), forced = qs.get('quality');
     const p = get(KP); Q.pick = p === '0' || p === '1' || p === '2' ? +p : 'auto';
-    const phone = handheld(); Q.gpu = gpuName();
+    const phone = handheld(); Q.gpu = self.COLD_SMOKE?.fixedQuality ? '' : gpuName();
     let [g, why] = Q.classify(Q.gpu, phone);
     if (phone && ((navigator.deviceMemory || 8) <= 3 || (navigator.hardwareConcurrency || 8) <= 4)) { g = Math.max(g, 1); why += ', small memory/cpu'; }
     Q.guess = g;

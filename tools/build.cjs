@@ -12,16 +12,31 @@ esbuild.buildSync({
   outfile: path.join(__dirname, '../web/race.js'), bundle: true, format: 'iife', platform: 'browser', target: 'es2018', minify: true, legalComments: 'eof',
 });
 
-esbuild.buildSync({
-  entryPoints: [path.join(__dirname, '../js/entry.js')],
-  outfile: path.join(__dirname, '../game.js'),
-  bundle: true,
-  format: 'iife',
-  platform: 'browser',
-  target: 'es2018',
-  minify: true,
-  legalComments: 'eof',
-});
+function buildNativeLobby() {
+  return esbuild.build({
+    entryPoints: [path.join(__dirname, '../js/entry.js')],
+    outfile: path.join(__dirname, '../game.js'),
+    bundle: true, format: 'iife', platform: 'browser', target: 'es2018',
+    minify: true, legalComments: 'eof',
+    plugins: [{
+      name: 'wechat-three-texture-upload',
+      setup(build) {
+        build.onLoad({ filter: /[\\/]three\.module\.js$/ }, ({ path: file }) => {
+          // WeChat handles image decoding itself. Omit the browser-only unpack
+          // setting for both 2D and cube textures, before the native bundle is minified.
+          const source = fs.readFileSync(file, 'utf8');
+          const call = '_gl.pixelStorei( _gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, unpackConversion );';
+          const conversion = /const workingPrimaries = [^;]+;\s+const texturePrimaries = [^;]+;\s+const unpackConversion = [^;]+;/g;
+          const contents = source.replace(conversion, '').split(call).join('');
+          if (/UNPACK_COLORSPACE_CONVERSION_WEBGL|\bunpackConversion\b/.test(contents)) {
+            throw new Error('Review the WeChat texture upload adaptation for this Three.js version.');
+          }
+          return { contents, loader: 'js' };
+        });
+      },
+    }],
+  });
+}
 fs.copyFileSync(
   path.join(__dirname, '../node_modules/three/LICENSE'),
   path.join(__dirname, '../THREE-LICENSE.txt')
@@ -30,7 +45,6 @@ fs.copyFileSync(
   path.join(__dirname, '../node_modules/cannon-es/LICENSE'),
   path.join(__dirname, '../CANNON-LICENSE.txt')
 );
-console.log('Built 小小赛车手 for browser and WeChat');
 
 // Use a decimal 4 MB budget, which also fits within 4 MiB. Count raw files
 // conservatively; the Developer Tools' final upload size can differ.
@@ -62,7 +76,7 @@ function checkPackageSizes() {
   if (totalBytes >= 30_000_000) throw new Error('Configured game exceeds 30 MB total budget');
 }
 
-require('./build-vehicles.cjs')(projectRoot).then(checkPackageSizes).catch(error => {
+buildNativeLobby().then(() => require('./build-vehicles.cjs')(projectRoot)).then(checkPackageSizes).catch(error => {
   console.error(error);
   process.exitCode = 1;
 });
