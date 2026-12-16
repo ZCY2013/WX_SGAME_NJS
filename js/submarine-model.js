@@ -51,10 +51,10 @@ export function makeHoist(scene, holeX, outlet, landing, half, asphalt) {
   return { update, claw, trolley };
 }
 
-export function makeSubmarine(parent) {
+export function makeSubmarine(parent, paint='#db6146') {
   const sub = new THREE.Group();
   parent.add(sub);
-  const hull = mesh(sub,new THREE.SphereGeometry(1,32,18),'#db6146',0,.78,0);
+  const hull = mesh(sub,new THREE.SphereGeometry(1,32,18),paint,0,.78,0);
   hull.scale.set(1.06,.84,2.12);
   for(const z of [-1.1,1.1]){
     const strap=mesh(sub,new THREE.TorusGeometry(1,.041,6,24),'#f7cc88',0,.78,z);

@@ -1,4 +1,4 @@
-import { SPEED, CAR_DISTANCE } from './track';
+import { SPEED, CAR_DISTANCE, hairpinSpeedLimit } from './track';
 
 // Integrate a capped exponential approach: continuous speed, bounded acceleration,
 // and a soft finish. The result is independent of 30/60/120 Hz update frequency.
@@ -22,6 +22,7 @@ export function advanceSpeed(game, dt) {
   if (game.waterPose) target *= 1 - .24 * game.waterPose.boat;
   let deceleration = game.mode === 'advanced' && !boosted && game.gas === null ? 48 : 150;
   const world = game.progress + CAR_DISTANCE;
+  if (!game.drift?.released) target = Math.min(target, hairpinSpeedLimit(world, game.drift?.active));
   const flight = game.flightPose.airborne ? game.flight.recipe
     : game.flights.find((recipe, index) => !game.rampsUsed[index] && recipe.at >= world && recipe.at - world < 600);
   if (flight) {

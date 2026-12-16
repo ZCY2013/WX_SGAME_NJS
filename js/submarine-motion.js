@@ -1,4 +1,5 @@
-import { clamp } from './track';
+import { clamp, SUB_ROUTE } from './track';
+import { FEATURES } from './course-events';
 
 function smooth(value, from, to) {
   const t = clamp((value-from)/(to-from), 0, 1);
@@ -44,4 +45,80 @@ export function sampleSubmarine(elapsed, entrance, outlet, landing, cruiseStretc
   else label='已落稳 · 夹爪松开';
   return { speed, progress, transfer, height, form, pitch, jawOpen, hookY, hatchOpen, wide, label,
     phaseAge:age, docked: age >= dock, done: age >= clear };
+}
+
+// The inlet current runs from the entry shaft to the visible bubble column.
+// Catching it carries the sub around the dock and up through the open hatch.
+export const JET_LANE = .22;
+
+export function startDive(world, lane, speed) {
+  return { time: 0, start: world, lane, speed, canSteer: true, phaseAge: 0, current: 0, jet: null };
+}
+
+function jetExit(jet, time) {
+  const { outlet, landing, lane: exitLane } = SUB_ROUTE;
+  const sweep = 1.02, rise = .40, launch = .50;
+  const u = clamp(time / sweep, 0, 1);
+  const nearHatch = outlet - 4;
+  const exitPace = 14;
+  // A Hermite segment matches entry speed, slows under the opening and
+  // joins the vertical lift with a small amount of forward momentum.
+  const h = u*u*(3-2*u);
+  let world = jet.world + (nearHatch-jet.world)*h
+    + sweep*(jet.speed*u*(1-u)*(1-u) - exitPace*u*u*(1-u));
+  let speed = (nearHatch-jet.world)*6*u*(1-u)/sweep
+    + jet.speed*(1-u)*(1-3*u) + exitPace*u*(3*u-2);
+  const v = clamp((time-sweep)/rise,0,1);
+  const w = clamp((time-sweep-rise)/launch,0,1);
+  const lift = smooth(v,0,1);
+  const form = 1-smooth(v,.20,.98);
+  const side = jet.lane + (-.24-jet.lane)*smooth(u,0,.34);
+  const lane = side+(exitLane-side)*smooth(u,.34,.93);
+  const hatchOpen = smooth(u,.58,.90)*(1-smooth(w,.68,1));
+  world += exitPace*rise*v;
+  // Accelerate away only after the nose and rear axle clear the shaft.
+  const launchPace = 2*(landing-nearHatch-exitPace*rise)/launch-exitPace;
+  world += launch*(exitPace*w + .5*(launchPace-exitPace)*w*w);
+  speed += (launchPace-exitPace)*w;
+  return { progress: world, lane, speed, height: pickupDepth*(1-lift),
+    pitch: .16*Math.sin(v*Math.PI), form, wide: 0, docked: false, transfer: 0,
+    jawOpen: 1, hookY: parkedY, hatchOpen, phaseAge: dock, done: w>=1,
+    label: u<1 ? '喷流近线 · 直达出水口' : '借流出水 · 接回赛道' };
+}
+
+export function stepDive(dive, lane, targetLane, dt) {
+  if (dive.jet) {
+    dive.jet.time += dt;
+    return jetExit(dive.jet,dive.jet.time);
+  }
+  const inCurrent = dive.canSteer && dive.phaseAge>=1.65 && Math.abs(lane-JET_LANE)<.14;
+  dive.current += ((inCurrent ? 1 : 0)-dive.current)*(1-Math.exp(-6*dt));
+  const flowRate = 1 + 2.15*dive.current;
+  dive.time += dt*flowRate;
+  const coast = .12, rate = 2.55;
+  const drift = dive.speed*coast*.5;
+  const u = clamp(dive.time/coast,0,1);
+  const pose = sampleSubmarine(dive.time*rate,dive.start+drift,SUB_ROUTE.outlet,
+    SUB_ROUTE.landing,SUB_ROUTE.cruiseStretch);
+  pose.progress -= drift*(1-u)*(1-u);
+  pose.speed = (pose.speed*rate + dive.speed*(1-u))*flowRate;
+  const age = pose.phaseAge;
+  dive.phaseAge = age;
+  dive.canSteer = age<5.85;
+  if (age>=1.65 && dive.canSteer) {
+    pose.lane = lane+(targetLane-lane)*(1-Math.exp(-7*dt));
+    dive.returnLane = pose.lane;
+    if (Math.abs(pose.progress-FEATURES.jet)<24 && Math.abs(pose.lane-JET_LANE)<.17) {
+      dive.jet = { time: 0, lane: pose.lane, world: pose.progress, speed: pose.speed };
+      dive.canSteer = false;
+      return jetExit(dive.jet,0);
+    }
+    pose.label = inCurrent ? '顺流加速 · 对准气泡柱' : '向中线拖动 · 对准青色流环';
+  } else if (age>=5.85) {
+    const blend = smooth(age,5.85,7.25);
+    pose.lane = (dive.returnLane ?? SUB_ROUTE.lane)*(1-blend)+SUB_ROUTE.lane*blend;
+  } else {
+    pose.lane = dive.lane + (SUB_ROUTE.lane-dive.lane)*smooth(dive.time,0,.8);
+  }
+  return pose;
 }

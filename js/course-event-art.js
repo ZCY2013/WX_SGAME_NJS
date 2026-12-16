@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { roadPoint, roadYaw, WORLD_SCALE, LANE_SCALE, clamp } from './track';
 import { WATER_LEVEL } from './water-motion';
 import { FEATURES, railPose, iceEdge, rockPose, truckX, logPose } from './course-events';
+import { JET_LANE } from './submarine-motion';
 
 // Positions are in the same track coordinates used by the hit tests.
 export function makeCourseEventArt(race) {
@@ -146,8 +147,10 @@ export function makeCourseEventArt(race) {
     cylinder(cart,'#49595b',side*.89,.39,z,.37,.085).rotation.z=Math.PI/2;
   }
   const vent=site(FEATURES.jet);
-  const lip=part(vent,new THREE.TorusGeometry(.71,.13,6,18),'#539898',.22*LANE_SCALE,-8.65,0);
+  const lip=part(vent,new THREE.TorusGeometry(.71,.13,6,18),'#539898',JET_LANE*LANE_SCALE,-8.65,0);
   lip.rotation.x=-Math.PI/2;
+  const flowRing = new THREE.TorusGeometry(1.18,.055,5,24);
+  for (const lead of [130,65,0]) part(vent,flowRing,'#77eff1',JET_LANE*LANE_SCALE,-5.85,lead*WORLD_SCALE);
   const bubbles=new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1,1),
     new THREE.MeshBasicMaterial({color:'#a8f2ed',wireframe:true}),36);vent.add(bubbles);
   const transform=new THREE.Object3D();
@@ -189,7 +192,7 @@ export function makeCourseEventArt(race) {
     if(vent.visible){
       for(let i=0;i<bubbles.count;i++){
         const t=(time*.54+i*.173)%1;
-        transform.position.set(.22*LANE_SCALE+Math.sin(i*5+t*4)*(.24+.5*t)-1.2*t*t,
+        transform.position.set(JET_LANE*LANE_SCALE+Math.sin(i*5+t*4)*(.24+.5*t)-1.2*t*t,
           -8.65+5.4*t,Math.cos(i*3+t*4)*(.35+t*.45));
         transform.scale.setScalar(.045+.085*t);transform.updateMatrix();bubbles.setMatrixAt(i,transform.matrix);
       }

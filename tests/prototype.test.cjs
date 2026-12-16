@@ -52,13 +52,71 @@ const wx = {
   onShow(callback) { showHandlers.push(callback); },
 };
 const eventModule=loadModule('course-events.js');
-const context = { canvas, Music, RaceScene, VehicleMotion, ObstaclePhysics, CameraRig, ...layoutModule, ...flightModule, ...speedModule, ...loadModule('water-motion.js'), ...loadModule('submarine-motion.js'), ...loadModule('gentle-wind.js'), ...eventModule, wx, requestAnimationFrame: () => {} };
+const rivalsModule = loadModule('race-rivals.js');
+const replayModule = loadModule('race-replay.js');
+const context = { canvas, Music, RaceScene, VehicleMotion, ObstaclePhysics, CameraRig, ...rivalsModule, ...layoutModule, ...flightModule, ...speedModule, ...loadModule('water-motion.js'), ...loadModule('submarine-motion.js'), ...loadModule('gentle-wind.js'), ...eventModule, wx, requestAnimationFrame: () => {} };
 vm.createContext(context);
+Object.assign(context, loadModule('hairpin-drift.js'));
+Object.assign(context, replayModule);
 vm.runInContext(source, context);
 const course = context.course;
 const bestKey = `raceBest_${course.COURSE_ID}_simple`;
 const route = loadModule('track.js').SUB_ROUTE;
 const features=eventModule.FEATURES;
+for (const mode of ['simple', 'advanced']) {
+  for (const fps of [30, 60, 120]) {
+    const run = new context.Main({ manual: true });
+    run.mode = mode;
+    run.startState(11);
+    run.state = 'race';
+    if (mode === 'advanced') run.gas = 2;
+    const finger = { identifier: 1, clientX: 250, clientY: 280 };
+    run.touchStart({ changedTouches: [finger] });
+    const steer = lane => run.touchMove({ touches: [{ ...finger, clientX: 250 + lane * canvas.width * .26 }] });
+    assert.equal(run.place, 3);
+    steer(run.rivals[0].lane);
+    for (let i = 0; i < fps * 2.5 && run.draft.charge < rivalsModule.DRAFT.seconds; i++) run.update(1 / fps);
+    assert.equal(run.draft.charge, rivalsModule.DRAFT.seconds, 'opening wake can be charged in both modes');
+    assert.equal(run.boost, 0, 'holding the line saves the burst');
+    steer(.18);
+    for (let i = 0; i < fps / 3; i++) run.update(1 / fps);
+    assert.equal(run.boostSource, 'draft');
+    assert(run.boost > 1 && run.draftBoosts === 1 && run.draft.target === null);
+    for (let i = 0; i < 2 * fps; i++) run.update(1 / fps);
+    assert(run.place < 3, 'the opening burst can pass a rival');
+    run.startState(11);
+    assert(run.place === 3 && run.draftBoosts === 0 && run.draft.charge === 0);
+  }
+}
+
+// An interruption clears the saved charge, including a brake on the release frame.
+for (const block of ['brake', 'collisionRecovery', 'flight', 'dive', 'rail', 'water', 'range']) {
+  const run = new context.Main({ manual: true });
+  const rival = run.rivals[0];
+  run.draft = { target: rival, charge: rivalsModule.DRAFT.seconds };
+  run.lane = rival.lane + .3;
+  run.motion.lateralSpeed = 2;
+  if (block === 'brake') run.brake = 0;
+  if (block === 'collisionRecovery') run.collisionRecovery = { time: 1 };
+  if (block === 'flight') run.flightPose.airborne = true;
+  if (block === 'dive') run.dive = {};
+  if (block === 'rail') run.events.onRail = true;
+  if (block === 'water') run.waterPose = {};
+  if (block === 'range') rival.world += 250;
+  rivalsModule.updateDraft(run, course.CAR_DISTANCE, .016);
+  assert(run.boost === 0 && run.draft.charge === 0, block + ' cancels the wake');
+}
+
+for (const [lead, place] of [[.5, 2], [4, 1]]) {
+  const run = new context.Main({ manual: true });
+  run.state = 'race';
+  run.progress = course.FINISH - course.CAR_DISTANCE - 1;
+  run.rivals[0].world = course.FINISH - lead;
+  run.update(.05);
+  assert.equal(run.state, 'finish');
+  assert.equal(run.place, place, 'same-frame finishes compare actual line crossing order');
+}
+records.delete(bestKey);
 assert(features.mine.start-route.landing >= 400);
 function eventRun(at,lane=0,seed=12345){
   const run=new context.Main({manual:true});
@@ -117,15 +175,73 @@ driveTo(wind,features.wind.start+240);
 assert(wind.flightPose.airborne && wind.lane*wind.events.windSide>.12);
 const jet=eventRun(route.entrance-10,route.lane);
 assert.equal((route.outlet-route.entrance)*loadModule('track.js').WORLD_SCALE,53);
+const shaftFinger = { identifier: 1, clientX: 300, clientY: 300 };
+jet.touchStart({changedTouches:[shaftFinger]});
 jet.update(.05);
-jet.targetLane=.22;
+jet.touchMove({touches:[{...shaftFinger,clientX:300+(.22-route.lane)*canvas.width*.26}]});
 let tookJet=false;
 for(let i=0; i<900 && jet.dive; i++){
   jet.update(1/60);
   if(jet.events.jetUsed && jet.lane<0)tookJet=true;
   if(jet.subPose?.docked){assert.equal(jet.speed,0);assert.equal(jet.lane,route.lane);}
 }
-assert(tookJet && jet.recovered,'optional current moves the sub sideways and still docks under the claw');
+assert(tookJet && jet.recovered && jet.speed>190,'the jet carries the sub through the open shaft at racing speed');
+function routeSections(mode, seed, routeName, fps) {
+  const takingDive = routeName === 'dock' || routeName === 'jet';
+  const run = eventRun(route.entrance-22,takingDive ? route.lane : 0,seed);
+  run.mode = mode;
+  run.speed = course.SPEED[mode];
+  run.gas = mode === 'advanced' ? 1 : null;
+  let mergeTime, railTaken = false;
+  while (run.progress+course.CAR_DISTANCE < features.mine.end+30 && run.elapsed < 25) {
+    const previous = run.progress+course.CAR_DISTANCE;
+    if (run.dive && routeName === 'jet') run.targetLane = .22;
+    if (previous > route.landing+5) run.targetLane = routeName === 'mine' ? features.mine.lane : 0;
+    run.update(1/fps);
+    const world = run.progress+course.CAR_DISTANCE;
+    if (world >= route.landing+5 && mergeTime === undefined) mergeTime = run.elapsed;
+    railTaken ||= run.events.onRail;
+    assert(world >= previous-1e-7 && world-previous < 480/fps,'powered and carried travel stay continuous');
+    if (run.dive?.jet && run.subPose.height > -4 && run.subPose.height < -.4) {
+      assert(run.hatchOpen>.99 && Math.abs(world-route.outlet)<18,'jet emerges through the open hatch');
+    }
+  }
+  assert(run.elapsed < 25 && run.collisions === 0 && railTaken === (routeName === 'mine'));
+  return { total: run.elapsed, merge: mergeTime };
+}
+for (const mode of ['simple','advanced']) {
+  for (const [seed,fps] of [[11,30],[29,60],[71,120]]) {
+    const road = routeSections(mode,seed,'road',fps);
+    const dock = routeSections(mode,seed,'dock',fps);
+    const jetLine = routeSections(mode,seed,'jet',fps);
+    const mine = routeSections(mode,seed,'mine',fps);
+    assert(dock.merge-jetLine.merge > 4 && jetLine.merge < road.merge+2.2,'jet recovers the docking delay');
+    assert(Math.abs(road.total-mine.total)<2.3,'mine and road both remain competitive');
+  }
+}
+
+// Run the same opponents under pressure and with a clear lead, observing the
+// actual path, posture, boost stock and rejoin, not just their desired lanes.
+const trackNitroCharges = loadModule('track.js').NITRO_CHARGES;
+for (const pressure of [false,true]) {
+  const run=eventRun(course.CAR_DISTANCE);
+  run.mode='advanced';
+  run.obstacles=[];
+  const rivals=rivalsModule.createRivals(run.mode);
+  let goldDive=false, goldRail=false, goldIce=false, stored=false, spent=false;
+  for (let i=0;i<3600 && rivals[1].world<features.ice.end+10;i++) {
+    run.progress=rivals[1].world-course.CAR_DISTANCE+(pressure ? -40 : -550);
+    for (const rival of rivals) rivalsModule.stepRival(rival,run,1/60);
+    const [blue,gold]=rivals;
+    goldDive ||= Boolean(gold.dive?.jet);
+    goldRail ||= Boolean(gold.rail && gold.height>2);
+    goldIce ||= eventModule.iceGrip(gold.world,gold.lane)>.80;
+    stored ||= gold.nitroCharges===trackNitroCharges;
+    spent ||= stored && gold.nitroCharges===0 && gold.boost>0;
+    assert(!blue.rail && !blue.dive);
+  }
+  assert(goldDive===pressure && goldRail===pressure && goldIce && stored && spent);
+}
 for (const mode of ['simple','advanced']) {
   const run = new context.Main({manual:true});
   run.mode=mode;
@@ -299,7 +415,7 @@ labels.length=0;
 idle.hud();
 idle.overlay();
 assert(labels.includes('0:00') && labels.includes('比赛用时  3:00'));
-function completeRace(mode, seed = 12345, takeDive = false) {
+function completeRace(mode, seed = 12345, takeDive = false, spendNitro = true) {
   const run = new context.Main();
   run.mode = mode;
   run.startState(seed);
@@ -321,6 +437,7 @@ function completeRace(mode, seed = 12345, takeDive = false) {
     if(Math.abs(world-eventModule.FEATURES.rock)<85)lane=-.65*run.events.side;
     if(Math.abs(world-eventModule.FEATURES.log)<100)lane=-.65*run.events.side;
     run.targetLane = takeDive && world > route.entrance-110 && world < route.entrance ? route.lane : lane;
+    if (spendNitro && run.nitroCharges && run.boost <= 0 && !run.flightPose.airborne) run.useNitro();
     const previousSpeed = run.speed;
     run.update(1 / 60);
     if (!run.collisionRecovery && !run.dive) assert(Math.abs(run.speed - previousSpeed) <= 160 / 60 + .011,
@@ -339,7 +456,9 @@ function completeRace(mode, seed = 12345, takeDive = false) {
   return Number(run.elapsed.toFixed(2));
 }
 const courseTimes = { simpleAllBoosts: completeRace('simple'), simpleDive: completeRace('simple',12345,true), advancedAllBoosts: completeRace('advanced'),
+  advancedSavingNitro: completeRace('advanced', 12345, false, false),
   ordinaryCruise: Number(cruise.elapsed.toFixed(2)) };
+assert(courseTimes.advancedAllBoosts < courseTimes.advancedSavingNitro, 'spending stored nitro saves time on the same layout');
 
 function speedAt(fps) {
   let speed = 165;
@@ -476,6 +595,28 @@ assert.equal(braking.fruitHits, 1, 'braking still allows collecting the fruit');
 assert.equal(braking.boost, 0, 'crossing a fruit gate cannot override a held brake');
 assert(braking.speed < 150, 'fruit pickup does not accelerate during braking');
 assert.equal(braking.gateNotice().title, `${braking.gates[0].fruit.name}命中`);
+assert.equal(braking.nitroCharges, 3, 'advanced fruit refills one tank while braking');
+const nitroTap = { identifier: 41, clientX: canvas.width * .88, clientY: canvas.height * .34 };
+const pressNitro = () => braking.touchStart({ changedTouches: [nitroTap] });
+pressNitro();
+assert.equal(braking.nitroCharges, 3, 'blocked use keeps the stored charge');
+braking.brake = null;
+pressNitro();
+assert.equal(braking.nitroCharges, 2);
+assert.equal(braking.boost, 1);
+assert.equal(braking.boostSource, 'nitro');
+braking.update(.05);
+pressNitro();
+assert(Math.abs(braking.boost - 1.95) < .001, 'another tap extends the current burst');
+braking.applyImpact(false, braking.lane);
+pressNitro();
+assert.equal(braking.boost, 0);
+assert.equal(braking.nitroCharges, 1, 'a crash cancels the burst but saves unused fuel');
+braking.collisionRecovery = null;
+braking.touchStart({ changedTouches: [nitroTap, { identifier: 42, clientX: nitroTap.clientX, clientY: canvas.height * .8 }] });
+assert.equal(braking.nitroCharges, 1, 'brake has priority for simultaneous touches');
+braking.startState(12345);
+assert.equal(braking.nitroCharges, 0, 'a restart empties the tank');
 
 const guidance = new context.Main();
 guidance.startState(12345);
@@ -577,11 +718,64 @@ recoveryBrake.startState();
 assert.equal(recoveryBrake.collisionRecovery, null, 'replay clears the collision penalty');
 assert.equal(recoveryBrake.gateNotice(), null, 'replay clears the collision warning');
 
+const hairpin = loadModule('track.js').HAIRPIN;
 for (let world = 0; world <= course.FINISH; world += 5) {
-  assert(Math.abs(context.roadYaw(world)) < 0.22, 'bends stay gentle');
-  assert(Math.abs(context.roadYaw(world + 5) - context.roadYaw(world)) < 0.012, 'heading changes gradually along the road');
+  if (world < hairpin.start) assert(Math.abs(context.roadYaw(world)) < 0.22, 'approach bends stay gentle');
+  assert(Math.abs(context.roadYaw(world + 5) - context.roadYaw(world)) < (world + 5 > hairpin.start ? .034 : .012), 'heading changes continuously');
   const left = context.roadPoint(world, -6), right = context.roadPoint(world, 6);
   assert(Math.abs(Math.hypot(right.x - left.x, right.z - left.z) - 12) < 0.0001, 'road width stays constant through bends');
+}
+assert.equal(context.roadYaw(hairpin.end), -Math.PI);
+assert(context.roadPoint(course.FINISH).z > context.roadPoint(hairpin.end).z, 'finish heads back after the hairpin');
+const testKart = loadModule('rival-kart.js').makeRivalKart('#438bea');
+const middle = (hairpin.start + hairpin.end) / 2, middleYaw = context.roadYaw(middle);
+const centre = context.roadPoint(middle, .49 * 5.8);
+const wakeVertices = testKart.wake.geometry.attributes.position;
+const last = wakeVertices.count - 1;
+const lateral = wakeVertices.getX(last), trailing = wakeVertices.getZ(last);
+testKart.alignWake(middle, .49, centre);
+const tail = context.roadPoint(middle - trailing * 10, .49 * 5.8 + lateral);
+assert(Math.abs(centre.x + Math.cos(middleYaw) * wakeVertices.getX(last) + Math.sin(middleYaw) * wakeVertices.getZ(last) - tail.x) < .001);
+assert(Math.abs(centre.z - Math.sin(middleYaw) * wakeVertices.getX(last) + Math.cos(middleYaw) * wakeVertices.getZ(last) - tail.z) < .001);
+testKart.alignWake(course.FINISH, .49, context.roadPoint(course.FINISH, .49 * 5.8));
+assert.equal(wakeVertices.getX(last), lateral);
+function enterDrift(fps, mode) {
+  const game = new context.Main({ manual: true });
+  game.mode = mode;
+  game.startState(11);
+  game.state = 'race';
+  game.progress = hairpin.start - 100 - course.CAR_DISTANCE;
+  game.lane = game.targetLane = -.6;
+  game.speed = 165;
+  game.gas = mode === 'advanced' ? 99 : null;
+  game.rampsUsed.fill(true);
+  game.gatesDone.fill(true);
+  const finger = { identifier: 27, clientX: 140, clientY: 155 };
+  game.touchStart({ changedTouches: [finger] });
+  while (game.progress + course.CAR_DISTANCE < hairpin.start + 4) game.update(1 / fps);
+  game.touchMove({ touches: [{ ...finger, clientX: finger.clientX + 1.25 * canvas.width * .26 }] });
+  while (game.progress + course.CAR_DISTANCE < hairpin.end - 70) game.update(1 / fps);
+  assert.equal(game.drift.tier, 2, 'outer entry and steady inside line charge both drift tiers');
+  return { game, finger };
+}
+for (const mode of ['advanced', 'simple']) for (const fps of [30, 60, 120]) {
+  const { game, finger } = enterDrift(fps, mode);
+  game.touchEnd({ changedTouches: [finger] });
+  assert.equal(game.boostSource, 'drift');
+  assert.equal(game.boost, 2);
+  game.update(1 / fps);
+  const remaining = game.boost;
+  game.touchEnd({ changedTouches: [finger] });
+  assert.equal(game.boost, remaining, 'a second release cannot reuse the drift');
+}
+for (const interrupt of ['cancel', 'hide', 'brake', 'impact']) {
+  const { game, finger } = enterDrift(30, 'advanced');
+  if (interrupt === 'cancel') game.touchEnd({ changedTouches: [finger] }, true);
+  if (interrupt === 'hide') game.clearControls();
+  if (interrupt === 'brake') game.touchStart({ changedTouches: [{identifier: 99, clientX: canvas.width * .88, clientY: canvas.height * .8}] });
+  if (interrupt === 'impact') game.applyImpact(false, game.lane);
+  game.touchEnd({ changedTouches: [finger] });
+  assert.equal(game.drift.released, 0, interrupt + ' cannot release a drift reward');
 }
 for (const [world] of context.ROAD_POINTS.slice(1, -1)) {
   assert(Math.abs(context.roadYaw(world + 0.01) - context.roadYaw(world - 0.01)) < 0.0001, 'road joins share a continuous heading');

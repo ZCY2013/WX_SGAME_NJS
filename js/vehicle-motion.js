@@ -41,14 +41,17 @@ export default class VehicleMotion {
         events.iceVelocity+=(requested-events.iceVelocity)*(1-Math.exp(-3.5*dt));
       }else events.iceVelocity=clamp(this.lateralSpeed/LANE_SCALE,-1.4,1.4);
     }
-    const normalStep=(aim-game.lane)*(1-Math.exp(-18*dt));
+    const sliding = game.drift?.active;
+    if (sliding) aim = clamp(aim - .07, -.82, .82);
+    const normalStep=(aim-game.lane)*(1-Math.exp(-(sliding ? 6.5 : 18)*dt));
     game.lane=clamp(game.lane+normalStep*(1-grip)+(game.events?.iceVelocity || 0)*dt*grip,-.82,.82);
     this.lateralSpeed = (game.lane - beforeLane) * LANE_SCALE / dt;
     const acceleration = (game.speed - this.previousSpeed) * 0.1 / dt;
     this.previousSpeed = game.speed;
     const rollTarget = clamp(this.lateralSpeed * 0.025, -0.13, 0.13);
     const pitchTarget = clamp(acceleration * 0.007, -0.10, 0.075);
-    const yawTarget = clamp(-Math.atan2(this.lateralSpeed, Math.max(8, game.speed * 0.1)), -0.20, 0.20);
+    const yawTarget = clamp(-Math.atan2(this.lateralSpeed, Math.max(8, game.speed * 0.1)), -0.20, 0.20)
+      - (sliding ? .30 : 0);
     this.steerYaw += (yawTarget - this.steerYaw) * (1 - Math.exp(-14 * dt));
     // Substeps keep the springs stable across both 30 and 60 fps.
     const steps = Math.ceil(dt / (1 / 120));

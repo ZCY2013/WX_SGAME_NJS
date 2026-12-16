@@ -4,16 +4,26 @@ import RaceScene from './race-scene';
 import VehicleMotion from './vehicle-motion';
 import ObstaclePhysics from './obstacle-physics';
 import CameraRig from './camera-rig';
-import { GATES, FINISH, CAR_DISTANCE, BOOST_SECONDS, RAMPS, WORLD_SCALE, COURSE_ID, STAGES, SPEED, SUB_ROUTE, LANE_SCALE, RACE_SECONDS, CLOCK_RATE, stageAt, clamp } from './track';
-import { sampleSubmarine } from './submarine-motion';
+import { GATES, FINISH, CAR_DISTANCE, BOOST_SECONDS, NITRO_CHARGES, RAMPS, WORLD_SCALE, COURSE_ID, STAGES, SPEED, SUB_ROUTE, LANE_SCALE, RACE_SECONDS, CLOCK_RATE, stageAt, clamp } from './track';
+import { startDive, stepDive } from './submarine-motion';
 import { createRunLayout, newRunSeed } from './run-layout';
+import { ReplayLibrary, RACE_SPLITS, timeDifference } from './race-replay';
 import { sampleFlight, FLIGHT_LANDING_TIME } from './flight-motion';
 import { sampleWaterSection } from './water-motion';
 import { drawWind } from './gentle-wind';
-import { advanceSpeed, approachSpeed } from './speed-control';
-import { FEATURES, newCourseEvents, railPose, railForm, iceGrip, stepCrossings, crossingHit, easeIn } from './course-events';
+import { advanceSpeed } from './speed-control';
+import { createRivals, stepRival, updateDraft, DRAFT } from './race-rivals';
+import { newDrift, cancelDrift, stepDrift, releaseDrift, driftHint } from './hairpin-drift';
+import { hairpinDistanceScale } from './track';
+import { FEATURES, newCourseEvents, railPose, railForm, railSpeed, iceGrip, stepCrossings, crossingHit, easeIn } from './course-events';
 
 const ctx = canvas.getContext('2d');
+
+const MODE_ROWS = [
+  { mode: 'simple', top: .48, name: '简单模式', hint: '左右驾驶 · 自动加速', colors: ['#ffe891', '#ffc34e', '#493b35'] },
+  { mode: 'advanced', top: .71, name: '复杂模式', hint: '手动油门刹车 · 点按氮气', colors: ['#b0f1cf', '#6dd0aa', '#244c4a'] },
+];
+const boostNames = { nitro: '氮气', draft: '尾流', drift: '漂移', fruit: '加速' };
 
 function clockText(seconds) {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
@@ -60,6 +70,7 @@ export default class Main {
     this.motion = new VehicleMotion();
     this.physics = new ObstaclePhysics();
     this.cameraRig = new CameraRig();
+    this.replayLibrary = new ReplayLibrary(wx);
     this.last = 0;
     this.hidden = false;
     this.startState();
@@ -70,10 +81,10 @@ export default class Main {
     wx.onTouchStart(e => this.touchStart(e));
     wx.onTouchMove(e => this.touchMove(e));
     wx.onTouchEnd(e => this.touchEnd(e));
-    wx.onTouchCancel(e => this.touchEnd(e));
+    wx.onTouchCancel(e => this.touchEnd(e, true));
     wx.onHide(() => {
       this.hidden = true;
-      this.steer = this.gas = this.brake = null;
+      this.clearControls();
       this.music.stop();
     });
     wx.onShow(() => {
@@ -82,14 +93,27 @@ export default class Main {
       if (this.state === 'race') this.music.start();
     });
     if (wx.onWindowResize) wx.onWindowResize(({ windowWidth, windowHeight }) => {
-      this.scene.resize(windowWidth, windowHeight);
-      this.steer = this.gas = this.brake = null;
+      this.resize(windowWidth, windowHeight);
     });
+    this.scene.renderer?.domElement.addEventListener('webglcontextrestored', () => { this.renderedState = null; });
     requestAnimationFrame(t => this.loop(t));
   }
 
+  resize(width, height) {
+    this.scene.resize(width, height);
+    this.renderedState = null;
+    this.clearControls();
+  }
+
+  clearControls() {
+    this.steer = this.gas = this.brake = null;
+    cancelDrift(this.drift);
+  }
+
   startState(seed = newRunSeed(this.seed)) {
+    this.renderedState = null;
     this.seed = seed >>> 0;
+    this.replay = this.replayLibrary.start(this.mode, this.seed);
     const layout = createRunLayout(this.seed);
     this.events = newCourseEvents(this.seed);
     this.obstacles = layout.obstacles.map(item => ({ ...item, hit: false }));
@@ -99,6 +123,7 @@ export default class Main {
     this.waterPose = null;
     this.dive = null;
     this.subPose = null;
+    this.hatchOpen = 0;
     this.recovered = false;
     this.wheelDistance = 0;
     this.windPhase = 0;
@@ -115,6 +140,13 @@ export default class Main {
     this.scene.resetLayout(this.obstacles, this.gates, this.waters);
     this.cameraRig.reset(this);
     this.boost = 0;
+    this.boostSource = null;
+    this.nitroCharges = 0;
+    this.rivals = createRivals(this.mode);
+    this.place = this.rivals.length + 1;
+    this.draft = { target: null, charge: 0 };
+    this.draftBoosts = 0;
+    this.drift = newDrift();
     this.bump = 0;
     this.collisionRecovery = null;
     this.jump = 0;
@@ -132,25 +164,32 @@ export default class Main {
   touchStart(e) {
     const w = canvas.width;
     const h = canvas.height;
+    let nitroTap = false;
     for (const finger of e.changedTouches) {
       if (this.state !== 'race') {
-        const onButton = finger.clientX >= w * 0.3 && finger.clientX <= w * 0.7;
+        let replaySeed;
         if (this.state === 'menu') {
-          if (!onButton) return;
-          if (finger.clientY >= h * 0.48 && finger.clientY <= h * 0.64) this.mode = 'simple';
-          else if (finger.clientY >= h * 0.71 && finger.clientY <= h * 0.87) this.mode = 'advanced';
-          else return;
+          const row = MODE_ROWS.find(item => finger.clientY >= h * item.top && finger.clientY <= h * item.top + this.modeRowHeight(h, item.top));
+          if (!row) return;
+          const { left, right, latest } = this.modeButtons(row.mode);
+          const x = finger.clientX / w;
+          if (latest && x >= .57 && x <= .755) replaySeed = latest.seed;
+          else if (x < left || x > right) return;
+          this.mode = row.mode;
         } else {
-          const finishBottom = h * 0.72 + Math.max(48, h * 0.16);
-          if (finger.clientY >= h * 0.72 && finger.clientY <= finishBottom && finger.clientX >= w * 0.51 && finger.clientX <= w * 0.75) {
+          const { top, height } = this.resultButtons(h);
+          if (finger.clientY < top || finger.clientY > top + height) return;
+          const x = finger.clientX / w;
+          if (x >= .60 && x <= .765) {
             this.music.stop();
             this.state = 'menu';
             this.startState();
             return;
           }
-          if (finger.clientY < h * 0.72 || finger.clientY > finishBottom || finger.clientX < w * 0.25 || finger.clientX > w * 0.49) return;
+          if (x >= .415 && x <= .585) replaySeed = this.seed;
+          else if (x < .235 || x > .40) return;
         }
-        this.startState();
+        this.startState(replaySeed);
         this.state = 'race';
         this.music.start();
         return;
@@ -158,12 +197,31 @@ export default class Main {
       if (this.mode === 'advanced' && finger.clientX > w * 0.73) {
         const pad = Math.min(8, h * 0.025);
         const pedalX = finger.clientX >= w * 0.79 - pad && finger.clientX <= w * 0.97 + pad;
-        if (pedalX && finger.clientY >= h * 0.49 - pad && finger.clientY <= h * 0.66 + pad) this.gas = finger.identifier;
-        else if (pedalX && finger.clientY >= h * 0.72 - pad && finger.clientY <= h * 0.89 + pad) this.brake = finger.identifier;
+        if (pedalX && finger.clientY >= h * .27 - pad && finger.clientY <= h * .42 + pad) nitroTap = true;
+        else if (pedalX && finger.clientY >= h * 0.49 - pad && finger.clientY <= h * 0.66 + pad) this.gas = finger.identifier;
+        else if (pedalX && finger.clientY >= h * 0.72 - pad && finger.clientY <= h * 0.89 + pad) {
+          this.brake = finger.identifier;
+          cancelDrift(this.drift);
+        }
       } else if (!this.steer && !this.events.onRail && (!this.dive || this.dive.canSteer)) {
         this.steer = { id: finger.identifier, x: finger.clientX, lane: this.targetLane };
       }
     }
+    if (nitroTap) this.useNitro();
+  }
+
+  canUseNitro() {
+    return this.mode === 'advanced' && this.nitroCharges > 0 && this.brake === null
+      && !this.events.onRail && !this.dive && !this.collisionRecovery
+      && (this.boost <= 0 || this.boostSource === 'nitro');
+  }
+
+  useNitro() {
+    if (this.state !== 'race' || !this.canUseNitro()) return;
+    this.nitroCharges--;
+    this.boost += BOOST_SECONDS / NITRO_CHARGES;
+    this.boostSource = 'nitro';
+    this.music.playCue();
   }
 
   touchMove(e) {
@@ -176,9 +234,13 @@ export default class Main {
     }
   }
 
-  touchEnd(e) {
+  touchEnd(e, cancelled = false) {
     for (const finger of e.changedTouches) {
-      if (this.steer && finger.identifier === this.steer.id) this.steer = null;
+      if (this.steer && finger.identifier === this.steer.id) {
+        if (cancelled) cancelDrift(this.drift);
+        else releaseDrift(this);
+        this.steer = null;
+      }
       if (finger.identifier === this.gas) this.gas = null;
       if (finger.identifier === this.brake) this.brake = null;
     }
@@ -186,6 +248,7 @@ export default class Main {
 
   update(dt, clockDelta = dt) {
     if (this.state !== 'race') return;
+    const previousElapsed = this.elapsed;
     dt = Math.min(dt, Math.max(0, RACE_SECONDS - this.elapsed));
     this.elapsed = Math.min(RACE_SECONDS, this.elapsed + clockDelta);
     if (this.gateFeedback) {
@@ -198,18 +261,16 @@ export default class Main {
       if (this.collisionRecovery.time < 0.000001) this.collisionRecovery = null;
     }
     const previousWorld = this.progress + CAR_DISTANCE;
+    let diveDelta = dt;
     if (!this.dive) {
       let forwardScale=1;
       if(this.events.onRail){
-        const {start,end}=FEATURES.mine;
-        const boost=easeIn((previousWorld-start)/70)*easeIn((end-previousWorld)/155);
-        const target=this.events.railPace+(285-this.events.railPace)*boost;
-        this.speed=approachSpeed(this.speed,target,190,235,dt);
+        this.speed=railSpeed(previousWorld,this.speed,this.events.railPace,dt);
         forwardScale=1/this.events.railPose.stretch;
       }else{
         this.speed = advanceSpeed(this, dt);
         this.motion.update(this, dt);
-        forwardScale+=.12*iceGrip(previousWorld,this.lane);
+        forwardScale = hairpinDistanceScale(previousWorld, this.lane) + .12 * iceGrip(previousWorld, this.lane);
       }
       this.progress += this.speed * dt * forwardScale;
       this.wheelDistance += this.speed * dt * WORLD_SCALE;
@@ -218,19 +279,19 @@ export default class Main {
         && Math.abs(this.lane - SUB_ROUTE.lane)*LANE_SCALE <= SUB_ROUTE.halfWidth - .9) {
         const overshoot = this.progress + CAR_DISTANCE - trigger;
         this.wheelDistance -= overshoot * WORLD_SCALE;
-        this.dive = { time: overshoot / this.speed, start: trigger, lane: this.lane, speed: this.speed };
+        diveDelta = overshoot / this.speed;
+        this.dive = startDive(trigger,this.lane,this.speed);
+        if (this.steer) this.steer.lane += SUB_ROUTE.lane-this.targetLane;
         this.targetLane=SUB_ROUTE.lane;
-        this.steer = null;
         this.boost = 0;
         this.motion.reset(this.speed);
       }
-    } else {
-      this.dive.time += dt;
     }
-    if (this.dive) this.updateSubmarine(dt);
+    if (this.dive) this.updateSubmarine(diveDelta);
     this.boost = Math.max(0, this.boost - dt);
     this.bump = Math.max(0, this.bump - dt);
     const world = this.progress + CAR_DISTANCE;
+    stepDrift(this, world, dt);
     this.updateRail(previousWorld,world);
     stepCrossings(this.events,previousWorld,world,dt);
     const water = this.waters.find(slot => world >= slot.start && world < slot.end);
@@ -280,7 +341,17 @@ export default class Main {
         this.applyImpact(hit.heavy,hit.x/LANE_SCALE,hit.name);
       }
     }
-    this.physics.setHatch(this.subPose?.hatchOpen || 0);
+    // Stop all racers at the instant the player crosses, even on a shared finish frame.
+    const raceStep = world > FINISH && world > previousWorld
+      ? dt * clamp((FINISH - previousWorld) / (world - previousWorld), 0, 1) : dt;
+    this.place = 1;
+    this.hatchOpen = this.subPose?.hatchOpen || 0;
+    for (const rival of this.rivals) {
+      stepRival(rival, this, raceStep);
+      this.hatchOpen = Math.max(this.hatchOpen,rival.subPose?.hatchOpen || 0);
+      if (rival.world >= Math.min(FINISH, world)) this.place++;
+    }
+    this.physics.setHatch(this.hatchOpen);
     this.physics.update(dt);
     this.gates.forEach((gate, index) => {
       if (!this.gatesDone[index] && this.progress + CAR_DISTANCE >= gate.at) {
@@ -291,21 +362,30 @@ export default class Main {
         this.gateFeedback = { index, hit, time: 1.6, blockedBy, fruitName: gate.fruit.name };
         if (hit) {
           this.fruitHits++;
-          if (!blockedBy) {
+          if (this.mode === 'advanced') {
+            this.nitroCharges = NITRO_CHARGES;
+          } else if (!blockedBy) {
             this.boost = BOOST_SECONDS;
+            this.boostSource = 'fruit';
           }
           this.music.playCue();
         }
       }
     });
+    updateDraft(this, world, dt);
+    this.replay.update(this, previousWorld, world, previousElapsed);
     if (this.progress + CAR_DISTANCE >= FINISH || this.elapsed >= RACE_SECONDS) {
       this.timedOut = this.progress + CAR_DISTANCE < FINISH;
       if (!this.timedOut) this.progress = FINISH;
       this.state = 'finish';
+      if (!this.timedOut) this.replayLibrary.save(this.replay, this.elapsed);
       const key = `raceBest_${COURSE_ID}_${this.mode}`;
-      const previous = wx.getStorageSync(key);
+      let previous;
+      try { previous = wx.getStorageSync(key); } catch (_) { /* The race can finish without persistent storage. */ }
       this.best = typeof previous === 'number' && previous > 0 ? Math.min(previous, this.elapsed) : this.elapsed;
-      if (!this.timedOut && this.best === this.elapsed) wx.setStorageSync(key, this.elapsed);
+      if (!this.timedOut && this.best === this.elapsed) {
+        try { wx.setStorageSync(key, this.elapsed); } catch (_) { /* Keep the result visible. */ }
+      }
       this.music.stop();
       this.music.playCue();
     }
@@ -313,6 +393,7 @@ export default class Main {
   }
 
   applyImpact(heavy,lane,label) {
+    cancelDrift(this.drift);
     const impactSpeed=this.speed;
     this.collisions++;
     this.bump=.45;
@@ -353,37 +434,23 @@ export default class Main {
 
   updateSubmarine(dt) {
     const dive = this.dive;
-    // Keep some entry momentum as the wheels lose contact inside the opening.
-    const coast = .12;
-    const u = clamp(dive.time / coast, 0, 1);
-    const drift = dive.speed * coast * .5;
-    const rate = 2.55;
-    const pose = sampleSubmarine(dive.time * rate, dive.start + drift, SUB_ROUTE.outlet, SUB_ROUTE.landing, SUB_ROUTE.cruiseStretch);
-    this.speed = pose.speed * rate + dive.speed * (1-u);
-    this.progress = pose.progress - drift*(1-u)*(1-u) - CAR_DISTANCE;
-    const align = clamp(dive.time / .8, 0, 1);
-    const age=pose.phaseAge, world=this.progress+CAR_DISTANCE;
-    dive.canSteer=age<5.85;
-    if(age>=1.65 && dive.canSteer){
-      this.lane+=(this.targetLane-this.lane)*(1-Math.exp(-7*dt));
-      if(!this.events.jetUsed && Math.abs(world-FEATURES.jet)<24 && Math.abs(this.lane-.22)<.17){
-        this.events.jetUsed=true;
-        const next=clamp(this.targetLane-.50,-.82,.82);
-        if(this.steer) this.steer.lane+=next-this.targetLane;
-        this.targetLane=next;
-        pose.label='借喷流横移';
-      } else pose.label='潜航 · 拖动接近或绕开气泡柱';
-      dive.returnLane=this.lane;
-    }else if(age>=5.85){
-      const home=easeIn((age-5.85)/1.4);
-      this.lane=this.targetLane=(dive.returnLane??SUB_ROUTE.lane)*(1-home)+SUB_ROUTE.lane*home;
-      this.steer=null;
-    }else this.lane=dive.lane+(SUB_ROUTE.lane-dive.lane)*align*align*(3-2*align);
+    const pose = stepDive(dive,this.lane,this.targetLane,dt);
+    this.speed = pose.speed;
+    this.progress = pose.progress - CAR_DISTANCE;
+    this.lane = pose.lane;
+    if (dive.jet && !this.events.jetUsed) {
+      this.events.jetUsed = true;
+      this.music.playCue();
+    }
+    if (dive.jet || pose.phaseAge>=5.85) {
+      this.steer = null;
+      this.targetLane = pose.lane;
+    }
     this.subPose = pose;
     if (pose.done) {
       this.dive = this.subPose = null;
       this.recovered = true;
-      this.motion.reset(0);
+      this.motion.reset(this.speed);
     }
   }
 
@@ -408,10 +475,16 @@ export default class Main {
     if (this.gateFeedback) {
       const hit = this.gateFeedback.hit;
       const fruitName = this.gateFeedback.fruitName;
+      if (this.mode === 'advanced') {
+        return { phase: hit ? 'hit' : 'miss', direction: 0, positive: hit,
+          title: hit ? `${fruitName}命中` : '错过氮气补给',
+          detail: hit ? '氮气已补给 · 点氮气用一格' : '下次对准绿色车道' };
+      }
+      const fruitBoost = this.boost > 0 && this.boostSource === 'fruit';
       return {
         phase: hit ? 'hit' : 'miss', direction: 0, positive: hit,
-        title: hit ? (this.boost > 0 ? '加速成功' : `${fruitName}命中`) : '错过加速',
-        detail: hit ? (this.boost > 0 ? `${fruitName}命中 · 加速剩余 ${this.boost.toFixed(1)} s`
+        title: hit ? (fruitBoost ? '加速成功' : `${fruitName}命中`) : '错过加速',
+        detail: hit ? (fruitBoost ? `${fruitName}命中 · 加速剩余 ${this.boost.toFixed(1)} s`
           : this.gateFeedback.blockedBy === 'collision' ? '碰撞影响 · 本次加速未触发' : '刹车优先 · 已取消加速')
           : '下次对准绿色车道',
       };
@@ -467,9 +540,17 @@ export default class Main {
     text(`${Math.round(this.speed)}`, x, y + 4, 23, '#fff9d7');
     text('km/h', x, y + 24, 10, '#bfe9f1');
     ctx.restore();
+    const badgeY = screenY + displayRadius + 16;
     if (this.boost > 0) {
-      panel(12, screenY + displayRadius + 16, 108, 28, 12, '#d9ff9d', '#72d872');
-      text(`加速 ${this.boost.toFixed(1)} s`, 66, screenY + displayRadius + 30, 14, '#24583b');
+      panel(12, badgeY, 132, 28, 12, '#d9ff9d', '#72d872');
+      const source = boostNames[this.boostSource] || '加速';
+      text(`${source} ${this.boost.toFixed(1)} s`, 78, badgeY + 14, 14, '#24583b');
+    } else if (this.draft.target) {
+      const ready = this.draft.charge >= DRAFT.seconds;
+      panel(12, badgeY, 132, 31, 12, ready ? '#ffdf87' : '#c4f1ff', ready ? '#ffbd59' : '#81cde6');
+      text(ready ? '← 变道冲刺 →' : '尾流蓄力', 78, badgeY + 12, 14, '#203e55');
+      rect(23, badgeY + 23, 110, 3, 1, '#52788a');
+      rect(23, badgeY + 23, 110 * this.draft.charge / DRAFT.seconds, 3, 1, '#fff5cb');
     }
   }
 
@@ -477,19 +558,27 @@ export default class Main {
     const w = canvas.width;
     const h = canvas.height;
     if (this.state === 'race') {
-      const boost = clamp(Math.min((BOOST_SECONDS - this.boost) / .25, this.boost / .35), 0, 1);
+      const fadeIn = this.boostSource === 'fruit' ? (BOOST_SECONDS - this.boost) / .25 : 1;
+      const boost = clamp(Math.min(fadeIn, this.boost / .35), 0, 1);
       drawWind(ctx, w, h, this.windPhase, this.speed, boost, true,this.events.windOffset/.42);
     }
     const progressWidth = clamp(w * 0.3, 162, 260);
     panel(12, 12, progressWidth, 42, 14, '#24597ddd', '#173c61dd');
     text(`赛段 ${this.currentStage().number}/${STAGES.length}`, 24, 27, 15, '#fff', 'left');
-    text(`${Math.round(this.progress / FINISH * 100)}%`, progressWidth, 27, 14, '#fff3ce', 'right');
+    text(`第 ${this.place} / ${this.rivals.length + 1} 名`, progressWidth, 27, 14, '#fff3ce', 'right');
     rect(24, 40, progressWidth - 24, 5, 3, '#ffffff66');
     rect(24, 40, (progressWidth - 24) * this.progress / FINISH, 5, 3, '#ffda65');
     panel(w - 106, 12, 94, 42, 14, '#24597ddd', '#173c61dd');
     const seconds = Math.ceil((RACE_SECONDS - this.elapsed) * CLOCK_RATE);
     text(clockText(seconds), w - 59, 33, 21, '#fff6d8');
     this.dashboard();
+    if (this.state === 'race' && (this.replay.noticeUntil > this.elapsed || (this.replay.best && this.elapsed < 2.8))) {
+      const i = this.replay.splits.length - 1;
+      const caption = i < 0 ? '淡蓝车影 · 同图最佳' : RACE_SPLITS[i].label + ' · ' + this.replay.splitText(i);
+      const width = Math.min(212, w * .38);
+      panel(w / 2 - width / 2, 98, width, 25, 10, '#20566de8');
+      text(caption, w / 2, 111, Math.min(14, w * .023), '#d4fffe');
+    }
     const status=this.trackHint();
     if(status){
       const width=Math.min(252,w*.5);
@@ -511,6 +600,14 @@ export default class Main {
       text(notice.detail, noticeX + 45, 43, 11, collision ? '#873b26' : '#365c46', 'left');
     }
     if (this.mode === 'advanced') {
+      const ready = this.canUseNitro();
+      panel(w * .79, h * .27, w * .18, h * .15, 16, ready ? '#91ebf2' : '#546f80', ready ? '#3da6bd' : '#3b5364');
+      text('氮气', w * .88, h * .325, Math.min(19, h * .055), ready ? '#164456' : '#d2dfe6');
+      const cell = w * .035;
+      for (let i = 0; i < NITRO_CHARGES; i++) {
+        rect(w * .88 + (i - NITRO_CHARGES / 2) * (cell + 3), h * .377, cell, Math.max(3, h * .012), 2,
+          i < this.nitroCharges ? '#fff4ac' : '#283f50');
+      }
       panel(w * 0.79, h * 0.49, w * 0.18, h * 0.17, 18, this.gas !== null ? '#a0ed9b' : '#55bd83', '#2b9869');
       text('油门', w * 0.88, h * 0.575, 21);
       panel(w * 0.79, h * 0.72, w * 0.18, h * 0.17, 18, this.brake !== null ? '#ffc297' : '#f49476', '#d9635d');
@@ -523,6 +620,8 @@ export default class Main {
 
   trackHint() {
     const world=this.progress+CAR_DISTANCE;
+    const turnHint = driftHint(this.drift, world);
+    if (turnHint) return turnHint;
     if(this.subPose) return this.subPose.label;
     if(this.events.onRail) return this.events.railPose.height>.25?'矿车 · 螺旋穿越':'矿车 · 自动牵引';
     if(world>SUB_ROUTE.entrance-320 && world<SUB_ROUTE.entrance && !this.flightPose.airborne) return '右侧方格洞 · 驶入潜水或绕行';
@@ -537,6 +636,21 @@ export default class Main {
     return this.waterPose?.label;
   }
 
+  resultButtons(h) {
+    const height = Math.max(42, h * .16);
+    // The shared mini-game lobby owns a button at the bottom centre.
+    return { top: this.manual ? Math.min(h * .72, h - 50 - height) : h * .72, height };
+  }
+
+  modeButtons(mode) {
+    const latest = this.replayLibrary.recordsFor(mode)[0];
+    return { latest, left: latest ? .245 : .30, right: latest ? .555 : .70 };
+  }
+
+  modeRowHeight(h, top) {
+    return this.manual ? Math.min(h * .16, h * (1 - top) - 49) : h * .16;
+  }
+
   overlay() {
     const w = canvas.width;
     const h = canvas.height;
@@ -544,38 +658,60 @@ export default class Main {
     panel(w * 0.22, h * 0.07, w * 0.56, h * 0.86, 24, '#3675a8', '#1c446f');
     if (this.state === 'menu') {
       text('★  小小赛车手  ★', w / 2, h * 0.21, 39, '#fff4cc');
-      text(`${STAGES.length} 个赛段 · 倒计时 ${clockText(RACE_SECONDS * CLOCK_RATE)}`, w / 2, h * 0.35, Math.min(18, w * 0.027), '#d5f5ff');
-      panel(w * 0.3, h * 0.48, w * 0.4, h * 0.16, 20, '#ffe891', '#ffc34e');
-      text('简单模式', w / 2, h * 0.535, 22, '#493b35');
-      text('左右驾驶 · 自动加速', w / 2, h * 0.60, 14, '#6b563a');
-      panel(w * 0.3, h * 0.71, w * 0.4, h * 0.16, 20, '#b0f1cf', '#6dd0aa');
-      text('复杂模式', w / 2, h * 0.765, 22, '#244c4a');
-      text('左右驾驶 · 油门 · 刹车', w / 2, h * 0.83, 14, '#386a61');
+      text(`三车竞速 · 倒计时 ${clockText(RACE_SECONDS * CLOCK_RATE)}`, w / 2, h * 0.32, Math.min(18, w * 0.027), '#d5f5ff');
+      text('跟住车尾蓝线蓄力，变金后横移冲刺', w / 2, h * 0.405, Math.min(15, w * .023), '#fff1b7');
+      for (const { mode, name, hint, top, colors } of MODE_ROWS) {
+        const { left, right, latest } = this.modeButtons(mode);
+        const x = w * (left + right) / 2;
+        const rowHeight = this.modeRowHeight(h, top);
+        panel(w * left, h * top, w * (right - left), rowHeight, 16, colors[0], colors[1]);
+        text(name, x, h * top + rowHeight * .345, Math.min(22,rowHeight*.4), colors[2]);
+        text(hint, x, h * top + rowHeight * .75, Math.min(14,w*.022,rowHeight*.29), colors[2]);
+        if (latest) {
+          panel(w * .57, h * top, w * .185, rowHeight, 16, '#98cedd', '#68a6c4');
+          text('上次赛道', w * .6625, h * top + rowHeight * .345, Math.min(17,w*.027,rowHeight*.4), '#173c57');
+          text('最佳 ' + clockText(Math.floor(latest.time * CLOCK_RATE)), w * .6625, h * top + rowHeight * .75, Math.min(13,rowHeight*.27), '#204a61');
+        }
+      }
     } else {
-      text(this.timedOut ? '时间到！' : '★  到达终点！  ★', w / 2, h * 0.20, 36, '#fff4cc');
+      text(this.timedOut ? '时间到！' : `冲线 · 第 ${this.place} 名`, w / 2, h * 0.155, Math.min(33,h*.09), '#fff4cc');
       const seconds = Math.floor(this.elapsed * CLOCK_RATE);
       const best = Math.floor((this.best || this.elapsed) * CLOCK_RATE);
-      text(`比赛用时  ${clockText(seconds)}`, w / 2, h * 0.34, 21, '#fff1b7');
-      text(`水果命中  ${this.fruitHits} / ${GATES.length}       碰撞  ${this.collisions}`, w / 2, h * 0.46, 19, '#e4f9ff');
-      text(this.timedOut ? `完成进度  ${Math.floor(this.progress / FINISH * 100)}%` : `本模式最佳  ${clockText(best)}`, w / 2, h * 0.58, 19, '#e4f9ff');
-      panel(w * 0.25, h * 0.72, w * 0.24, Math.max(48, h * 0.16), 18, '#ffe891', '#ffc34e');
-      text('再玩一次', w * 0.37, h * 0.80, 19, '#4b3a35');
-      panel(w * 0.51, h * 0.72, w * 0.24, Math.max(48, h * 0.16), 18, '#79b9d5', '#4e91b9');
-      text('回到主页', w * 0.63, h * 0.80, 19);
+      text(`比赛用时  ${clockText(seconds)}`, w / 2, h * .28, Math.min(21,h*.055), '#fff1b7');
+      const result = this.timedOut ? `完成进度  ${Math.floor(this.progress / FINISH * 100)}%`
+        : this.replay.best ? '比同图最佳' + timeDifference(this.elapsed, this.replay.best.time)
+        : `本模式最佳  ${clockText(best)}`;
+      text(result, w / 2, h * .37, Math.min(17,h*.048), '#c8f9fa');
+      text(`水果 ${this.fruitHits}/${GATES.length}    尾流冲刺 ${this.draftBoosts}    碰撞 ${this.collisions}`, w / 2, h * .47, Math.min(17, w * .025,h*.047), '#e4f9ff');
+      const splits = RACE_SPLITS.map((s, i) => s.label + ' ' + this.replay.splitText(i)).join('    ');
+      text(splits, w / 2, h * .58, Math.min(15, w * .021,h*.042), '#d1e8f7');
+      const { top, height } = this.resultButtons(h);
+      const size = Math.min(18, w * .025);
+      panel(w * .235, top, w * .165, height, 14, '#a4d4e7', '#5c9ab8');
+      text('换张赛道', w * .3175, top + height / 2, size);
+      panel(w * .415, top, w * .17, height, 14, '#ffe891', '#ffc34e');
+      text('同图再跑', w * .50, top + height / 2, size, '#4b3a35');
+      panel(w * .60, top, w * .165, height, 14, '#a4d4e7', '#5c9ab8');
+      text('回到主页', w * .6825, top + height / 2, size);
     }
+  }
+
+  shouldRender() {
+    return !this.last || this.state === 'race' || this.state !== this.renderedState;
   }
 
   loop(time) {
     const clockDelta = this.last ? Math.max(0, (time - this.last) / 1000) : 0;
     const dt = Math.min(clockDelta, .05);
-    this.last = time;
-    if (!this.hidden) {
+    if (!this.hidden && this.shouldRender()) {
       this.update(dt, clockDelta);
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       this.hud();
       if (this.state !== 'race') this.overlay();
       this.scene.render(this);
+      this.renderedState = this.state;
     }
+    this.last = time;
     if (!this.manual) requestAnimationFrame(next => this.loop(next));
   }
 }

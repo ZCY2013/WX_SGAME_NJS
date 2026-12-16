@@ -1,5 +1,5 @@
 import * as CANNON from 'cannon-es';
-import { TUNNELS, WATER_SLOTS, ROAD_POINTS, LANE_SCALE, WORLD_SCALE, SUB_ROUTE, SHAFTS, roadCenter, roadPoint, roadYaw, clamp } from './track';
+import { TUNNELS, WATER_SLOTS, ROAD_POINTS, LANE_SCALE, WORLD_SCALE, SUB_ROUTE, SHAFTS, roadPoint, roadYaw, clamp } from './track';
 import { WATER_DEPTH, shoreHeight } from './water-motion';
 import { OBSTACLE_COUNT } from './run-layout';
 
@@ -44,8 +44,8 @@ export default class ObstaclePhysics {
       for (let at = start; at < end;) {
         const next = Math.min(at + step, end, ...cuts.filter(cut => cut > at));
         const depth = (next - at) * WORLD_SCALE;
-        const startX = roadCenter(at);
-        const endX = roadCenter(next);
+        const a = roadPoint(at), b = roadPoint(next);
+        const yaw = -Math.atan2(b.x - a.x, a.z - b.z);
         const shaft = SHAFTS.find(s => at >= s.at-s.halfLength && next <= s.at+s.halfLength);
         if (shaft) {
           const x = SUB_ROUTE.lane*LANE_SCALE, half = SUB_ROUTE.halfWidth;
@@ -62,13 +62,13 @@ export default class ObstaclePhysics {
         }
         const slab = new CANNON.Body({
           mass: 0,
-          shape: new CANNON.Box(new CANNON.Vec3(6.3, 0.15, Math.hypot(endX - startX, depth) / 2 + 0.04)),
+          shape: new CANNON.Box(new CANNON.Vec3(6.3, 0.15, Math.hypot(b.x - a.x, b.z - a.z) / 2 + 0.04)),
         });
-        slab.position.set((startX + endX) / 2, -0.15, -(at + next) * WORLD_SCALE / 2);
-        slab.quaternion.setFromEuler(0, -Math.atan2(endX - startX, depth), 0);
+        slab.position.set((a.x + b.x) / 2, -0.15, (a.z + b.z) / 2);
+        slab.quaternion.setFromEuler(0, yaw, 0);
         this.world.addBody(slab);
         const slot = WATER_SLOTS.find(slot => at >= slot.start && next <= slot.end);
-        if (slot) this.waterSlabs.push({ slab, slot, from: at, to: next, yaw: -Math.atan2(endX - startX, depth) });
+        if (slot) this.waterSlabs.push({ slab, slot, from: at, to: next, yaw });
         at = next;
       }
     }

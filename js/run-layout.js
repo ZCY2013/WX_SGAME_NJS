@@ -1,4 +1,4 @@
-import { CAR_DISTANCE, FINISH, GATES, RAMPS, STAGES, TUNNELS, WATER_SLOTS, SUB_ROUTE } from './track';
+import { CAR_DISTANCE, FINISH, GATES, RAMPS, STAGES, TUNNELS, WATER_SLOTS, SUB_ROUTE, HAIRPIN } from './track';
 import { createFlightRecipe, FLIGHT_MAX_SPEED } from './flight-motion';
 import { FEATURES } from './course-events';
 
@@ -39,7 +39,7 @@ function shuffled(values, random) {
 }
 
 function safeObstaclePosition(at, flights) {
-  return at >= CAR_DISTANCE + 720 && at <= FINISH - 260
+  return at >= CAR_DISTANCE + 720 && at <= HAIRPIN.start - 240
     && Math.abs(at-FEATURES.truck)>240 && Math.abs(at-FEATURES.rock)>160 && Math.abs(at-FEATURES.log)>160
     && Math.abs(at-SUB_ROUTE.entrance)>150
     && (at < SUB_ROUTE.outlet-150 || at > FEATURES.mine.end+160)

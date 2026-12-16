@@ -1,4 +1,4 @@
-import { CAR_DISTANCE, FINISH, LANE_SCALE, WORLD_SCALE, roadCenter, clamp } from './track';
+import { CAR_DISTANCE, FINISH, HAIRPIN, LANE_SCALE, WORLD_SCALE, roadCenter, roadPoint, roadYaw, clamp } from './track';
 
 export default class CameraRig {
   reset(game) {
@@ -9,6 +9,7 @@ export default class CameraRig {
     this.distance = 9.5;
     this.elevation = game.waterPose?.height ?? game.flightPose?.height ?? 0;
     this.airBlend = 0;
+    this.followTurn(world, game.lane);
   }
 
   update(game, dt) {
@@ -27,5 +28,19 @@ export default class CameraRig {
     this.lookX += (roadCenter(world + this.lookDistance / WORLD_SCALE)
       + game.lane * LANE_SCALE * 0.08 - this.lookX) * preview;
     this.distance += (9.5 + speedAmount * 0.7 + this.airBlend * 3 - this.distance) * distanceBlend;
+    this.followTurn(world, game.lane);
+  }
+
+  followTurn(world, lane) {
+    this.z = -world * WORLD_SCALE + this.distance;
+    this.lookZ = -world * WORLD_SCALE - this.lookDistance;
+    if (world < HAIRPIN.start - 210) return;
+    const centre = roadPoint(world, lane * LANE_SCALE * .16);
+    const yaw = roadYaw(world - 12);
+    const look = roadPoint(world + this.lookDistance / WORLD_SCALE, lane * LANE_SCALE * .08);
+    this.x = centre.x + Math.sin(yaw) * this.distance;
+    this.z = centre.z + Math.cos(yaw) * this.distance;
+    this.lookX = look.x;
+    this.lookZ = look.z;
   }
 }

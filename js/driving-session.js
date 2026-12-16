@@ -20,6 +20,12 @@ export default class DrivingSession {
     this.hide();
   }
 
+  get staticScreen() {
+    if (!this.game) return 'levels';
+    // Eliminated cars keep falling on the arena results screen.
+    return this.mode === 'arena' ? null : this.game.won;
+  }
+
   drawOverlay(hub, card) { drawDriving(hub, card); }
 
   reset(index = this.game?.levelIndex) {

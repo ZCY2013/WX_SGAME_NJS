@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { screenCanvas, hudCanvas, PIXEL_RATIO } from './render';
 import {
   GATES, FINISH, CAR_DISTANCE, WATER_SLOTS, RAMPS, BRIDGES, TUNNELS, SHAFTS, SUB_ROUTE,
-  WORLD_SCALE, LANE_SCALE, roadCenter, roadPoint, roadYaw, clamp,
+  WORLD_SCALE, LANE_SCALE, HAIRPIN, roadCenter, roadPoint, roadYaw, clamp,
 } from './track';
 import { FRUITS, LANES, OBSTACLE_COUNT } from './run-layout';
 import makeFruitModels from './fruit-models';
@@ -12,6 +12,8 @@ import { shoreHeight, WATER_DEPTH, WATER_LEVEL } from './water-motion';
 import { sampleFlight, FLIGHT_RAMP_HEIGHT } from './flight-motion';
 import { makeAlpineSky, makeRoadGrain, makeRippleTexture, makeSoftDisc, makeReef, makeBalloon } from './rally-art';
 import { makeCourseEventArt } from './course-event-art';
+import { makeRivalKart } from './rival-kart';
+import { TEAM_COLORS, DRAFT } from './race-rivals';
 
 const CHUNK_LENGTH = 2000;
 
@@ -82,15 +84,18 @@ function roofGeometry(length) {
   return geometry;
 }
 
+function createStandaloneRenderer() {
+  const attributes = { antialias: true, alpha: false };
+  // Standalone Three.js r162 uses the browser constructor to identify WebGL 2.
+  const gl = (typeof WebGL2RenderingContext !== 'undefined' && screenCanvas.getContext('webgl2', attributes))
+    || screenCanvas.getContext('webgl', attributes);
+  if (!gl) throw new Error('此设备无法创建 WebGL，请在支持 WebGL 的微信版本中运行。');
+  return new THREE.WebGLRenderer({ canvas: screenCanvas, context: gl, antialias: true });
+}
+
 export default class RaceScene {
   constructor({ renderer } = {}) {
-    // r162 identifies WebGL 2 through its global constructor. Some native
-    // runtimes omit that constructor, so use their WebGL 1 compatibility path.
-    const contextType = typeof WebGL2RenderingContext === 'undefined' ? 'webgl' : 'webgl2';
-    const gl = screenCanvas.getContext(contextType, { antialias: true, alpha: false })
-      || screenCanvas.getContext('webgl', { antialias: true, alpha: false });
-    if (!gl) throw new Error('此设备无法创建 WebGL，请在支持 WebGL 的微信版本中运行。');
-    this.renderer = renderer || new THREE.WebGLRenderer({ canvas: screenCanvas, context: gl, antialias: true });
+    this.renderer = renderer || createStandaloneRenderer();
     this.renderer.setPixelRatio(PIXEL_RATIO);
     this.renderer.setSize(hudCanvas.width, hudCanvas.height, false);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -118,6 +123,18 @@ export default class RaceScene {
     this.makeGates();
     this.makeObstacles();
     this.makeCar();
+    this.rivalKarts = TEAM_COLORS.map((color, index) => {
+      const kart = makeRivalKart(color);
+      if (index === 1) {
+        kart.body = new THREE.Group();
+        kart.body.add(...kart.root.children.slice());
+        kart.root.add(kart.body);
+        kart.submarine = makeSubmarine(kart.root,color);
+        kart.submarine.sub.visible = false;
+      }
+      this.scene.add(kart.root);
+      return kart;
+    });
     this.updateCourseEventArt=makeCourseEventArt(this);
     this.makeFlightFX();
     this.makeWaterFX();
@@ -135,8 +152,8 @@ export default class RaceScene {
     return this.materials[key];
   }
 
-  instance(kind, color, x, y, z, sx, sy, sz, yaw = 0) {
-    const chunk = Math.floor(-z / WORLD_SCALE / CHUNK_LENGTH);
+  instance(kind, color, x, y, z, sx, sy, sz, yaw = 0, at = -z / WORLD_SCALE) {
+    const chunk = Math.floor(at / CHUNK_LENGTH);
     const key = kind + color + chunk;
     if (!this.batches.has(key)) this.batches.set(key, { kind, color, chunk, transforms: [] });
     this.batches.get(key).transforms.push([x, y, z, sx, sy, sz, yaw]);
@@ -264,8 +281,8 @@ export default class RaceScene {
       }
     }
     fill(previous, FINISH + 1500, 0, 900);
-    for (let from = -CHUNK_LENGTH; from < FINISH + 600; from += CHUNK_LENGTH) {
-      const start = Math.max(-250, from), end = Math.min(FINISH + 600, from + CHUNK_LENGTH);
+    for (let from = -CHUNK_LENGTH; from < FINISH + 180; from += CHUNK_LENGTH) {
+      const start = Math.max(-250, from), end = Math.min(FINISH + 180, from + CHUNK_LENGTH);
       const chunk = this.chunkAt(from);
       const cuts = [...WATER_SLOTS.flatMap(slot => [slot.start, slot.end]),
         ...SHAFTS.flatMap(({at,halfLength}) => [at-halfLength,at+halfLength])];
@@ -284,15 +301,15 @@ export default class RaceScene {
         }
       }
     }
-    for (let at = -200; at < FINISH + 550; at += 24) {
+    for (let at = -200; at < FINISH + 175; at += 24) {
       if (WATER_SLOTS.some(slot => at >= slot.start && at <= slot.end)) continue;
       for (const side of [-1, 1]) {
         const line = roadPoint(at, side * 2);
         const kerb = roadPoint(at, side * 6.25);
         if (side < 0 || !SHAFTS.some(s => Math.abs(at-s.at) < s.halfLength+7))
-          this.instance('box', '#fff3d1', line.x, 0.035, line.z, 0.10, 0.035, 1.25, roadYaw(at));
+          this.instance('box', '#fff3d1', line.x, 0.035, line.z, 0.10, 0.035, 1.25, roadYaw(at), at);
         this.instance('box', Math.floor(at / 24) % 2 ? '#fff2d7' : '#ec725b',
-          kerb.x, 0.015, kerb.z, 0.38, 0.07, 2.4, roadYaw(at));
+          kerb.x, 0.015, kerb.z, 0.38, 0.07, 2.4, roadYaw(at), at);
       }
     }
     for (const [start, end] of BRIDGES) {
@@ -331,19 +348,47 @@ export default class RaceScene {
         stripe.rotation.y=-side*.42;
       }
     }
-    const finishX = roadCenter(FINISH);
+    this.makeHairpinMarkers();
+    const finish = new THREE.Group();
+    finish.name = 'finish-arch';
+    const finishPoint = roadPoint(FINISH);
+    finish.position.set(finishPoint.x, 0, finishPoint.z);
+    finish.rotation.y = roadYaw(FINISH);
+    this.chunkAt(FINISH).add(finish);
     for (let i = 0; i < 12; i++) {
-      for (let j = 0; j < 2; j++) box(this.scene, this.material((i + j) % 2 ? '#fff6e0' : '#1d2b3c'),
-        finishX - 5.5 + i, 0.055, -FINISH * WORLD_SCALE + j, 1, 0.05, 1);
+      for (let j = 0; j < 2; j++) box(finish, this.material((i + j) % 2 ? '#fff6e0' : '#1d2b3c'),
+        -5.5 + i, 0.055, j, 1, 0.05, 1);
     }
-    this.sign('FINISH', '#fff5d2', '#24364f', finishX, 5.2, -FINISH * WORLD_SCALE, 7, 1.4);
-    for (const side of [-1, 1]) box(this.scene, this.material('#f7ca51'), finishX + side * 5, 2.7, -FINISH * WORLD_SCALE, 0.25, 5.4, 0.25);
+    finish.add(this.sign('FINISH', '#fff5d2', '#24364f', 0, 5.2, 0, 7, 1.4));
+    for (const side of [-1, 1]) box(finish, this.material('#f7ca51'), side * 5, 2.7, 0, 0.25, 5.4, 0.25);
+  }
+
+  makeHairpinMarkers() {
+    const { start, end } = HAIRPIN;
+    const entry = roadPoint(start - 105, -7.6);
+    const sign = this.sign('发卡弯  ↱', '#253c51', '#ffdf81', entry.x, 2.2, entry.z, 3.4, 1);
+    this.chunkAt(start).add(sign);
+    // Guide dashes sweep from the outside entry to the inside of the corner.
+    for (let at = start - 138; at < end - 25; at += 23) {
+      const t = THREE.MathUtils.smoothstep(at, start + 5, start + 170);
+      const p = roadPoint(at, -3 + 6 * t);
+      this.instance('box', t > .95 ? '#ffcf58' : '#97e9e9', p.x, .065, p.z,
+        .42, .035, 1.25, roadYaw(at), at);
+    }
+    for (let at = start + 45; at < end; at += 75) {
+      const p = roadPoint(at, -7.2);
+      const board = this.sign('❯ ❯', '#354351', '#ffcf58', p.x, 1.3, p.z, 2.2, .85);
+      board.rotation.y = roadYaw(at) - .65;
+      this.chunkAt(at).add(board);
+    }
   }
 
   makeScenery() {
     for (let at = -160; at < FINISH + 650; at += 47) {
       if (BRIDGES.some(([start, end]) => at > start - 30 && at < end + 30)) continue;
       for (const side of [-1, 1]) {
+        // The finish straight runs back beside the approach, 30m to its right.
+        if (at > HAIRPIN.start - 700 && side > 0) continue;
         const variation = (Math.sin(at * 1.72 + side * 9) + 1) / 2;
         const x = roadCenter(at) + side * (12 + variation * 17);
         const z = -at * WORLD_SCALE;
@@ -367,7 +412,7 @@ export default class RaceScene {
       }
     }
     // Groups of chalets and distant foothills establish scale from the air.
-    for(let at=280;at<FINISH+900;at+=615){
+    for(let at=280;at<HAIRPIN.start-700;at+=615){
       const side=Math.sin(at)>0?1:-1;
       for(let j=0;j<2;j++){
         const x=side*(23+8*j), z=-at*WORLD_SCALE-j*7;
@@ -613,6 +658,30 @@ export default class RaceScene {
     this.spraySprite=makeSoftDisc();
     this.flightParticles.material.map=this.spraySprite;
     this.flightParticles.frustumCulled=false;this.scene.add(this.flightParticles);
+    const sparks = new THREE.BufferGeometry();
+    sparks.setAttribute('position', new THREE.BufferAttribute(new Float32Array(16 * 6), 3).setUsage(THREE.DynamicDrawUsage));
+    this.driftSparks = new THREE.LineSegments(sparks, new THREE.LineBasicMaterial({ color: '#a9ecff' }));
+    this.driftSparks.frustumCulled = false;
+    this.car.add(this.driftSparks);
+  }
+
+  updateDriftSparks(game) {
+    const sparks = this.driftSparks;
+    sparks.visible = game.state === 'race' && game.drift.active;
+    if (!sparks.visible) return;
+    const tier = game.drift.tier;
+    sparks.material.color.set(tier === 2 ? '#ffd344' : tier === 1 ? '#63dcff' : '#fff5d6');
+    const points = sparks.geometry.attributes.position;
+    for (let i = 0; i < points.count / 2; i++) {
+      const side = i % 2 ? -1 : 1;
+      const age = (i * .317 + game.elapsed * 3.5) % 1;
+      const x = side * (1 + age * (.28 + i % 3 * .15));
+      const y = .12 + .40 * Math.sin(age * Math.PI);
+      const z = 1 + age * (1.1 + tier * .55);
+      points.setXYZ(2 * i, x, y, z);
+      points.setXYZ(2 * i + 1, x + side * .09, y + .04, z + .16 + tier * .12);
+    }
+    points.needsUpdate = true;
   }
 
   makeWaterFX() {
@@ -735,15 +804,69 @@ export default class RaceScene {
     this.overlayScene.add(hud);
   }
 
+  renderGhost(game, world) {
+    const pose = game.state === 'race' && game.replay.ghostAt(game.elapsed);
+    if (!pose || pose.world < world - 75 || pose.world > world + 1400) {
+      if (this.ghost) this.ghost.root.visible = false;
+      return;
+    }
+    if (!this.ghost) {
+      this.ghost = makeRivalKart('#8beaf2');
+      this.ghost.wake.visible = false;
+      this.ghost.root.traverse(part => {
+        if (!part.isMesh) return;
+        part.material.color.set('#a9f5ff');
+        part.material.transparent = true;
+        part.material.opacity = .40;
+        part.material.depthWrite = false;
+      });
+      this.scene.add(this.ghost.root);
+    }
+    const { root, wing } = this.ghost;
+    const point = roadPoint(pose.world, pose.lane * LANE_SCALE);
+    root.visible = true;
+    root.position.set(point.x, pose.height + .04, point.z);
+    root.rotation.set(pose.pitch, roadYaw(pose.world) + pose.yaw, pose.roll, 'YXZ');
+    wing.visible = pose.wing > .01;
+    wing.scale.x = pose.wing;
+  }
+
   render(game) {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.autoClear = false;
     const world = Math.min(game.progress + CAR_DISTANCE, FINISH);
+    this.renderGhost(game, world);
+    for (const [i, kart] of this.rivalKarts.entries()) {
+      const rival = game.rivals[i];
+      const gap = rival.world - world;
+      kart.root.visible = game.state === 'race' && gap > -45 && gap < 1400 && rival.world < FINISH;
+      if (!kart.root.visible) continue;
+      const point = roadPoint(rival.world, rival.lane * LANE_SCALE);
+      kart.root.position.set(point.x, rival.height + .035, point.z);
+      kart.root.rotation.set(rival.pitch,roadYaw(rival.world)+(rival.rail?.yaw || 0),rival.rail?.roll || 0,'YXZ');
+      if (kart.submarine) {
+        const form = rival.subPose?.form || 0;
+        kart.body.scale.setScalar(1-.86*form);
+        kart.submarine.sub.visible = form>.005;
+        kart.submarine.sub.scale.setScalar(.05+.95*form);
+        kart.submarine.rotor.rotation.z = rival.world*WORLD_SCALE*2.7;
+      }
+      kart.wing.visible = rival.wing > .01;
+      kart.wing.scale.x = rival.wing;
+      kart.wake.visible = gap > 0 && !rival.flight && !rival.dive && !rival.rail && !rival.wet && rival.height === 0
+        && !game.flightPose.airborne && !game.dive && !game.events.onRail && !game.waterPose;
+      if (kart.wake.visible) kart.alignWake(rival.world, rival.lane, point);
+      const following = game.draft.target === rival;
+      kart.wake.material.color.set(following && game.draft.charge >= DRAFT.seconds ? '#ffd457' : '#72dfff');
+      kart.wake.material.opacity = following ? .95 : .55;
+    }
     const sub = game.subPose;
     const form = sub?.form || 0;
     this.recoveryBay.visible = world >= SUB_ROUTE.entrance-1800 && world <= SUB_ROUTE.landing+300;
-    if (this.recoveryBay.visible) this.hoist.update(sub || { hookY:4.65, jawOpen:1, hatchOpen:0,
-      transfer: game.recovered ? 1-THREE.MathUtils.smoothstep(world,SUB_ROUTE.landing,SUB_ROUTE.landing+80) : 0 });
+    if (this.recoveryBay.visible) this.hoist.update({
+      hookY:4.65, jawOpen:1,
+      transfer: game.recovered && !game.events.jetUsed ? 1-THREE.MathUtils.smoothstep(world,SUB_ROUTE.landing,SUB_ROUTE.landing+80) : 0,
+      ...sub, hatchOpen:game.hatchOpen });
     for (const chunk of this.trackChunks.values()) {
       const start = chunk.userData.start;
       chunk.visible = start + CHUNK_LENGTH >= world - 400 && start <= world + 2600;
@@ -809,8 +932,8 @@ export default class RaceScene {
       flame.material.color.set(game.boost > 0 ? '#77edff' : '#ffc767');
     }
     const rig = game.cameraRig;
-    this.camera.position.set(rig.x, 4.5 + rig.elevation + game.motion.heave.position * 0.3, -world * WORLD_SCALE + rig.distance);
-    this.cameraTarget.set(rig.lookX, 1.4 + rig.elevation, -world * WORLD_SCALE - rig.lookDistance);
+    this.camera.position.set(rig.x, 4.5 + rig.elevation + game.motion.heave.position * 0.3, rig.z);
+    this.cameraTarget.set(rig.lookX, 1.4 + rig.elevation, rig.lookZ);
     const wet = THREE.MathUtils.smoothstep(-elevation,.6,4.6);
     if (sub) {
       const blend = Math.max(form, sub.wide, THREE.MathUtils.smoothstep(-elevation,0,1));
@@ -859,6 +982,7 @@ export default class RaceScene {
     this.updateGateGuidance(game);
     this.updateFlightTargets(game,world);
     this.updateFlightFX(game,world);
+    this.updateDriftSparks(game);
     this.updateWaterFX(game, world);
     this.updateCourseEventArt(game,world);
     this.flightParticles.material.map=sub ? this.bubbleSprite : this.spraySprite;

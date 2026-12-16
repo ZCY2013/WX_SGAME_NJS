@@ -1,14 +1,17 @@
 export const GATES = [{ at: 1100 }, { at: 4790 }];
-export const FINISH = 11550;
+// Final right-hand hairpin, parameterized by centre-line distance.
+export const HAIRPIN = { start: 11530, radius: 15, end: 11530 + 150 * Math.PI };
+export const FINISH = 12360;
 export const RACE_SECONDS = 90;
 export const CLOCK_RATE = 2;
-export const COURSE_ID = 'alpine-spiral-v3';
+export const COURSE_ID = 'alpine-hairpin-v4';
 export const STAGE_LENGTH = 7200;
 export const STAGES = ['起步热身', '终点冲刺']
   .map((name, index) => ({ name, number: index + 1, start: index * STAGE_LENGTH, end: Math.min(FINISH, (index + 1) * STAGE_LENGTH) }));
 export const SPEED = { simple: 165, simpleBoost: 260, advanced: 225, boost: 320 };
 export const CAR_DISTANCE = 100;
 export const BOOST_SECONDS = 3;
+export const NITRO_CHARGES = 3;
 export const RAMPS = [480, 4040];
 export const BRIDGES = [[1240, 1580], [4990, 5310]];
 export const TUNNELS = [[2660, 3260], [5720, 6320]];
@@ -41,7 +44,7 @@ RAMPS.push(7840);
 GATES.push({ at: 8860 }, { at: 11290 });
 BRIDGES.push([9300, 9700]);
 ROAD_POINTS.push([7840, -3], [8540, 0]);
-ROAD_POINTS.push([FINISH + 700, 0]);
+ROAD_POINTS.push([HAIRPIN.start, 0], [HAIRPIN.end, 30], [FINISH + 700, 30]);
 
 export function stageAt(world) {
   return STAGES[clamp(Math.floor(world / STAGE_LENGTH), 0, STAGES.length - 1)];
@@ -55,6 +58,7 @@ function roadSegment(world) {
 }
 
 export function roadCenter(world) {
+  if (world >= HAIRPIN.start) return HAIRPIN.radius * (1 - Math.cos(hairpinAngle(world)));
   const [[start, from], [end, to]] = roadSegment(world);
   const t = clamp((world - start) / (end - start), 0, 1);
   const blend = t * t * t * (10 + t * (-15 + 6 * t));
@@ -67,9 +71,26 @@ export function roadSlope(world) {
   return (to - from) * 30 * t * t * (1 - t) * (1 - t) / ((end - start) * WORLD_SCALE);
 }
 
-export const roadYaw = world => -Math.atan(roadSlope(world));
+const hairpinAngle = world => clamp((world - HAIRPIN.start) * WORLD_SCALE / HAIRPIN.radius, 0, Math.PI);
+export const roadYaw = world => world >= HAIRPIN.start ? -hairpinAngle(world) : -Math.atan(roadSlope(world));
+
+export function hairpinDistanceScale(world, lane) {
+  if (world < HAIRPIN.start || world >= HAIRPIN.end) return 1;
+  return HAIRPIN.radius / (HAIRPIN.radius - lane * LANE_SCALE);
+}
+
+export function hairpinSpeedLimit(world, drifting) {
+  if (world < HAIRPIN.start - 70 || world >= HAIRPIN.end - 55) return Infinity;
+  return drifting ? 194 : 164;
+}
 
 export function roadPoint(world, offset = 0) {
+  if (world >= HAIRPIN.start) {
+    const angle = hairpinAngle(world);
+    return { x: HAIRPIN.radius - (HAIRPIN.radius - offset) * Math.cos(angle),
+      z: -HAIRPIN.start * WORLD_SCALE - (HAIRPIN.radius - offset) * Math.sin(angle)
+        + Math.max(0, world - HAIRPIN.end) * WORLD_SCALE };
+  }
   const slope = roadSlope(world);
   const normal = 1 / Math.hypot(1, slope);
   return { x: roadCenter(world) + offset * normal, z: -world * WORLD_SCALE + offset * slope * normal };

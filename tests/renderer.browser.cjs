@@ -125,6 +125,17 @@ const server = http.createServer((req, res) => {
     await page.mouse.click(422, 210);
     assert.equal(await page.evaluate(() => game.state), 'race');
     assert.notEqual(await page.evaluate(() => game.seed), menuSeed, 'starting a race draws a fresh seed');
+    await page.evaluate(() => game.startState(11));
+    await steerTo(-.49);
+    await page.evaluate(() => { for (let i = 0; i < 65; i++) game.update(1 / 60); });
+    await frame('race-slipstream-ready');
+    assert(await page.evaluate(() => {
+      const kart = game.scene.rivalKarts[0];
+      return kart.root.visible && kart.wake.visible && kart.wake.material.color.getHex() === 0xffd457;
+    }), 'the visible wake turns gold when charged');
+    await steerTo(.18);
+    await page.evaluate(() => { for (let i = 0; i < 95; i++) game.update(1 / 60); });
+    assert(await page.evaluate(() => game.draftBoosts === 1 && game.place < 3), 'drag out of the wake to overtake');
     const layouts = [];
     for (const seed of [11, 29, 71, 11]) {
       await page.evaluate(seed => { game.startState(seed); }, seed);
@@ -205,11 +216,35 @@ const server = http.createServer((req, res) => {
       }));
     }
     assert(routeChecks.every(item => item.onTerrain && item.visibleChunks <= 3 && item.triangles < 150000));
+    const bend = await page.evaluate(() => course.HAIRPIN);
+    await advance(bend.start - 300);
+    await steerTo(-.58);
+    await advance(bend.start - 98);
+    await page.mouse.move(160, 280); await page.mouse.down();
+    await page.mouse.move(160 + 1.23 * 844 * .26, 280);
+    await advance(bend.end - 175);
+    await frame('race-hairpin-drift');
+    assert(await page.evaluate(() => game.drift.tier === 2 && game.scene.driftSparks.visible));
+    await page.mouse.up();
+    assert(await page.evaluate(() => game.drift.released === 2));
     await advance(courseInfo.finish); await frame('three-finish');
+    assert(await page.evaluate(() => {
+      const arch = game.scene.scene.getObjectByName('finish-arch');
+      const point = course.roadPoint(course.FINISH);
+      return arch.parent.visible && Math.abs(arch.position.z - point.z) < .001
+        && game.scene.cameraTarget.z > game.scene.camera.position.z;
+    }), 'the follow camera turns with the road and the arch spans the physical finish');
     const fullRace = await page.evaluate(() => ({ state: game.state, elapsed: game.elapsed,
       stage: game.currentStage().number, allGates: game.gatesDone.every(Boolean), allRamps: game.rampsUsed.every(Boolean) }));
     assert(fullRace.state === 'finish' && fullRace.elapsed <= 90 && fullRace.stage === 2 && fullRace.allRamps);
     const oldSeed = await page.evaluate(() => game.seed);
+    await page.mouse.click(422, 312);
+    await advance(160);
+    await frame('race-best-ghost');
+    assert(await page.evaluate(seed => game.state === 'race' && game.seed === seed
+      && game.replay.best?.seed === seed && game.replay.best.splits.length === 2
+      && game.scene.ghost.root.visible, oldSeed), 'same-course restart loads the visible personal-best ghost');
+    await advance(courseInfo.finish);
     await page.mouse.click(310, 312); await frame('random-replay');
     assert.notEqual(await page.evaluate(() => game.seed), oldSeed);
     const replay = await auditLayout();
@@ -227,6 +262,16 @@ const server = http.createServer((req, res) => {
     await page.evaluate(() => { for (let i = 0; i < 90; i++) game.update(1 / 60); });
     assert(await page.evaluate(() => game.speed > 200));
     await page.mouse.up();
+    await page.evaluate(() => {
+      const gate = game.gates[0];
+      game.progress = gate.at - course.CAR_DISTANCE - 1;
+      game.lane = game.targetLane = gate.lane;
+      game.update(1 / 60);
+    });
+    assert(await page.evaluate(() => game.nitroCharges === 3 && game.boost === 0));
+    await page.mouse.click(740, 133);
+    await frame('race-stored-nitro');
+    assert(await page.evaluate(() => game.nitroCharges === 2 && game.boost === 1 && game.boostSource === 'nitro'));
     await page.evaluate(() => { game.boost = 3; game.speed = 280; game.gas = 99; });
     await page.mouse.move(740, 314); await page.mouse.down();
     await page.evaluate(() => { for (let i = 0; i < 30; i++) game.update(1 / 60); });

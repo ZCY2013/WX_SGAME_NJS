@@ -16,10 +16,10 @@ const sharedGraphics = {
   },
 };
 
-module.exports = async function buildVehiclePackages(root) {
+module.exports = async function buildVehiclePackages(root, modes = ['race', 'cargo', 'parking', 'arena']) {
   const common = ['reverse', 'bump', 'checkpoint', 'clear', 'fail'];
   const effects = { cargo: [...common, 'glass'], parking: common, arena: [...common, 'boost', 'terrain'] };
-  for (const mode of ['race', 'cargo', 'parking', 'arena']) {
+  for (const mode of modes) {
     const entry = mode === 'race' ? { entryPoints: [path.join(root, 'js/race-session.js')] } : {
       stdin: {
         contents: `import DrivingSession from './js/driving-session';
@@ -30,7 +30,7 @@ module.exports = async function buildVehiclePackages(root) {
     };
     await esbuild.build({
       ...entry, outfile: path.join(root, mode, 'game.js'), plugins: [sharedGraphics],
-      bundle: true, format: 'iife', target: 'es2018', minify: true, legalComments: 'eof',
+      bundle: true, format: 'iife', target: 'es2018', minify: true, charset: 'utf8', legalComments: 'eof',
     });
     const audio = mode === 'race' ? 'audio' : 'audio/driving';
     const files = mode === 'race' ? ['bgm.mp3', 'bullet.mp3', 'boom.mp3', 'rail.wav']

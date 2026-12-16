@@ -1,4 +1,5 @@
 import { clamp, LANE_SCALE, WORLD_SCALE, WATER_SLOTS, SUB_ROUTE } from './track';
+import { approachSpeed } from './speed-control';
 
 export const FEATURES = {
   mine: { start:2670, end:3210, rubble:2940, lane:-.55 },
@@ -29,6 +30,12 @@ export function railPose(world) {
 
 export function railForm(world) {
   return easeIn((world-FEATURES.mine.start)/48)*easeIn((FEATURES.mine.end-world)/52);
+}
+
+export function railSpeed(world, speed, entryPace, dt) {
+  const { start, end } = FEATURES.mine;
+  const pull = easeIn((world-start)/70)*easeIn((end-world)/155);
+  return approachSpeed(speed,entryPace+(285-entryPace)*pull,190,235,dt);
 }
 
 export function iceEdge(world) {
