@@ -13,6 +13,15 @@ window.GameGlobal = window;
       return canvas;
     },
     createImage: () => new Image(),
+    createWorker(path) {
+      const thread = new Worker(new URL(path, document.baseURI));
+      return {
+        postMessage: msg => thread.postMessage(msg),
+        onMessage: fn => { thread.onmessage = event => fn(event.data); },
+        onProcessKilled: fn => { thread.onerror = fn; },
+        terminate: () => thread.terminate(),
+      };
+    },
     base64ToArrayBuffer: value => Uint8Array.from(atob(value), c => c.charCodeAt(0)).buffer,
     createWebAudioContext: () => new AudioContext(),
     loadSubpackage({ name, success, fail }) {
@@ -22,6 +31,14 @@ window.GameGlobal = window;
     },
     getWindowInfo: dimensions,
     getSystemInfoSync: dimensions,
+    getFileSystemManager: () => ({
+      readFile({ filePath, success, fail }) {
+        fetch(new URL(filePath, document.baseURI)).then(response => {
+          if (!response.ok) throw Error('资源读取失败 ' + response.status);
+          return response.arrayBuffer();
+        }).then(data => success({ data }), fail);
+      },
+    }),
     createInnerAudioContext() {
       const audio = new Audio();
       return {

@@ -3,13 +3,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 require('./build-ski.cjs');
 esbuild.buildSync({
-  entryPoints: [path.join(__dirname, '../web/wasteland/src/entry.js')],
-  outfile: path.join(__dirname, '../wasteland/game.js'), bundle: true,
-  format: 'iife', target: 'es2018', minify: true,
-});
-esbuild.buildSync({
   stdin: { contents: "import Main from './js/main'; GameGlobal.raceGame = new Main();", resolveDir: path.join(__dirname, '..') },
-  outfile: path.join(__dirname, '../web/race.js'), bundle: true, format: 'iife', platform: 'browser', target: 'es2018', minify: true, legalComments: 'eof',
+  outfile: path.join(__dirname, '../web/race.js'), bundle: true, format: 'iife', platform: 'browser', target: 'es2018', minify: true, charset: 'utf8', legalComments: 'eof',
 });
 
 function buildNativeLobby() {
@@ -17,7 +12,7 @@ function buildNativeLobby() {
     entryPoints: [path.join(__dirname, '../js/entry.js')],
     outfile: path.join(__dirname, '../game.js'),
     bundle: true, format: 'iife', platform: 'browser', target: 'es2018',
-    minify: true, legalComments: 'eof',
+    minify: true, charset: 'utf8', legalComments: 'eof',
     plugins: [{
       name: 'wechat-three-texture-upload',
       setup(build) {
@@ -27,7 +22,11 @@ function buildNativeLobby() {
           const source = fs.readFileSync(file, 'utf8');
           const call = '_gl.pixelStorei( _gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, unpackConversion );';
           const conversion = /const workingPrimaries = [^;]+;\s+const texturePrimaries = [^;]+;\s+const unpackConversion = [^;]+;/g;
-          const contents = source.replace(conversion, '').split(call).join('');
+          // Some native game canvases expose the WebGL2 API without a browser constructor.
+          const browserCheck = "typeof WebGL2RenderingContext !== 'undefined' && gl.constructor.name === 'WebGL2RenderingContext'";
+          if (!source.includes(browserCheck)) throw Error('Review Three.js WebGL2 capability detection');
+          const contents = source.replace(browserCheck, "typeof gl.texStorage2D === 'function' && typeof gl.createVertexArray === 'function'")
+            .replace(conversion, '').split(call).join('');
           if (/UNPACK_COLORSPACE_CONVERSION_WEBGL|\bunpackConversion\b/.test(contents)) {
             throw new Error('Review the WeChat texture upload adaptation for this Three.js version.');
           }

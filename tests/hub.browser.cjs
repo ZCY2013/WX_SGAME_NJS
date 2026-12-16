@@ -22,7 +22,20 @@ const executablePath = process.env.GAME_BROWSER || path.join(process.env['Progra
     page.on('response', r => { if (r.status() >= 400) console.error('HTTP', r.status(), r.url()); });
     page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
     await page.goto(url);
-    assert.equal(await page.locator('.game').count(), 3);
+    assert.deepEqual(await page.locator('.game h2').allTextContents(), ['小小赛车手', '雪迹']);
+    await page.evaluate(() => Object.defineProperty(navigator, 'share', {
+      configurable: true, value: data => { window.sharedLink = data; },
+    }));
+    await page.getByRole('button', { name: '分享雪迹' }).click();
+    assert.deepEqual(await page.evaluate(() => window.sharedLink),
+      { title: '雪迹', url: url + '/web/cold-smoke/dist/?lang=zh' });
+    await page.evaluate(() => {
+      delete navigator.share;
+      Object.defineProperty(navigator, 'share', { value: undefined });
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText(value) { window.copiedLink = value; } } });
+    });
+    await page.getByRole('button', { name: '分享大厅' }).click();
+    assert.equal(await page.evaluate(() => window.copiedLink), url + '/index.html');
     await page.getByRole('link', { name: '开始玩雪迹' }).click();
     assert.equal(await page.title(), '雪迹 Cold Smoke');
     assert.equal(await page.locator('#go').textContent(), '自由滑');
@@ -56,6 +69,8 @@ const executablePath = process.env.GAME_BROWSER || path.join(process.env['Progra
           return pixelStorei.call(this, parameter, value);
         };
       }
+      // WeChat can expose a WebGL2 context without the browser's global constructor.
+      window.WebGL2RenderingContext = undefined;
       window.observedAudio = new Set();
       window.playedAudio = new Set();
       const play = HTMLMediaElement.prototype.play;
@@ -67,8 +82,22 @@ const executablePath = process.env.GAME_BROWSER || path.join(process.env['Progra
         return play.call(this);
       };
     });
+    await mini.route('**/web/wx-browser.js', route => route.fulfill({
+      contentType: 'application/javascript',
+      body: fs.readFileSync(path.join(root, 'web/wx-browser.js'), 'utf8') + `
+        wx.onShareAppMessage = fn => { window.friendCard = fn; };
+        wx.onShareTimeline = fn => { window.timelineCard = fn; };
+        wx.showShareMenu = opts => { window.shareMenu = opts.menus; };
+        wx.shareAppMessage = card => { window.sentCard = card; };
+        const registerShow = wx.onShow;
+        wx.onShow = fn => { window.showGame = fn; registerShow(fn); };
+        wx.getLaunchOptionsSync = () => ({ query: Object.fromEntries(new URLSearchParams(location.search)) });
+      `,
+    }));
     await mini.goto(url + '/web/wechat.html');
-    await mini.waitForFunction(() => window.gameHub?.buttons.length === 6 && gameHub.covers.size === 6);
+    await mini.waitForFunction(() => window.gameHub?.buttons.length && gameHub.covers.size === gameHub.buttons.length);
+    assert.deepEqual(await mini.evaluate(() => gameHub.buttons.map(button => button.id)),
+      ['race', 'cargo', 'parking', 'arena', 'ski']);
     assert.equal(await mini.evaluate(() => window.unsupportedUnpackCalls), 0, 'lobby texture uploads support WeChat WebGL');
     await mini.screenshot({ path: path.join(shots, 'minigame-lobby.png') });
     async function tap(rect) {
@@ -91,8 +120,20 @@ const executablePath = process.env.GAME_BROWSER || path.join(process.env['Progra
     async function heard(asset) {
       await mini.waitForFunction(asset => window.playedAudio.has(asset), asset);
     }
+    async function overlayUploads() {
+      return mini.evaluate(async () => {
+        const nextFrame = () => new Promise(resolve => requestAnimationFrame(resolve));
+        await nextFrame();
+        const start = gameHub.world.texture.version;
+        for (let i = 0; i < 5; i++) await nextFrame();
+        return gameHub.world.texture.version - start;
+      });
+    }
     const button = await mini.evaluate(() => gameHub.buttons[0]);
     assert.equal(button.id, 'race');
+    await tap(await mini.evaluate(() => gameHub.shareButton));
+    assert.deepEqual(await mini.evaluate(() => shareMenu), ['shareAppMessage', 'shareTimeline']);
+    assert.equal(await mini.evaluate(() => sentCard.query), 'game=hub');
     assert.deepEqual(packages, [], 'opening the lobby loads no game packages');
     // A native task with no completion callback must not block the next tap.
     await mini.evaluate(() => {
@@ -112,6 +153,7 @@ const executablePath = process.env.GAME_BROWSER || path.join(process.env['Progra
     await mini.route('**/race/game.js', route => { hold(route); }, { times: 1 });
     await Promise.all([mini.waitForRequest('**/race/game.js'), tap(button)]);
     await mini.waitForFunction(() => gameHub.loading?.name === 'race');
+    assert.equal(await mini.evaluate(() => friendCard().query), 'game=race');
     const heldRoute = await waitingForRoute;
     await mini.evaluate(() => window.stalledPackage.fail({ errMsg: 'old request failed' }));
     assert.equal(await mini.evaluate(() => gameHub.loading?.name), 'race');
@@ -120,12 +162,31 @@ const executablePath = process.env.GAME_BROWSER || path.join(process.env['Progra
     await heldRoute.continue();
     await mini.waitForFunction(() => GameGlobal.race && !gameHub.loading);
     assert.equal(await mini.evaluate(() => gameHub.activeId), null);
+    assert.equal(await mini.evaluate(() => gameHub.world.renderer.capabilities.isWebGL2), true);
     await mini.mouse.click(button.x + button.w/2, button.y + button.h/2);
-    await mini.waitForFunction(() => gameHub.activeId === 'race');
+    await mini.waitForFunction(() => gameHub.activeId === 'race' || gameHub.error);
+    assert.equal(await mini.evaluate(() => gameHub.error), '', errors.join('\n'));
+    assert.equal(await mini.evaluate(() => gameHub.session.game.scene.renderer === gameHub.world.renderer), true);
+    assert.equal(await overlayUploads(), 0, 'the static race menu reuses its overlay');
     await mini.mouse.click(422, 210);
     await mini.waitForFunction(() => gameHub.session.game.progress > 5);
+    assert.equal(await overlayUploads(), 0, 'racing advances without uploading the unchanged hub button');
+    const version = await mini.evaluate(() => gameHub.world.texture.version);
+    await mini.evaluate(() => gameHub.resize());
+    await mini.waitForFunction(version => gameHub.world.texture.version > version, version);
     await heard('/race/audio/bgm.mp3');
     assert.deepEqual(packages, ['race']);
+    const rematch = await mini.evaluate(() => {
+      const game = gameHub.session.game;
+      game.startState(11);
+      for (let frame = 0; frame < 5500 && game.state === 'race'; frame++) game.update(1 / 60);
+      const { top, height } = game.resultButtons(innerHeight);
+      return { finished: game.state === 'finish' && !game.timedOut, x: innerWidth / 2, y: top + height / 2 };
+    });
+    assert(rematch.finished, 'the seeded race reaches the native finish screen');
+    await mini.mouse.click(rematch.x, rematch.y);
+    await mini.waitForFunction(() => gameHub.activeId === 'race' && gameHub.session.game.state === 'race'
+      && gameHub.session.game.seed === 11 && gameHub.session.game.scene.ghost?.root.visible);
     await mini.mouse.click(422, 360);
     await mini.waitForFunction(() => gameHub.activeId === null);
 
@@ -133,6 +194,7 @@ const executablePath = process.env.GAME_BROWSER || path.join(process.env['Progra
     assert.ok(cargo.x > button.x + button.w, 'landscape cards have independent hit areas');
     await launch('cargo');
     await mini.waitForFunction(() => gameHub.session.game === null && gameHub.session.levelButtons.length === 4);
+    assert.equal(await overlayUploads(), 0, 'an idle level picker does not upload new frames');
     await mini.screenshot({ path: path.join(shots, 'minigame-cargo-levels.png') });
     await tap(await mini.evaluate(() => gameHub.session.levelButtons[2]));
     await mini.waitForFunction(() => gameHub.session.game?.levelIndex === 2);
@@ -216,6 +278,18 @@ const executablePath = process.env.GAME_BROWSER || path.join(process.env['Progra
     await mini.waitForFunction(() => gameHub.buttons[2].y > gameHub.buttons[0].y);
     await mini.screenshot({ path: path.join(shots, 'minigame-lobby-portrait.png') });
     assert.equal(await mini.evaluate(() => window.unsupportedUnpackCalls), 0, 'vehicle textures support WeChat WebGL');
+    await mini.goto(url + '/web/wechat.html?game=cargo');
+    await mini.waitForFunction(() => window.gameHub?.activeId === 'cargo');
+    assert.deepEqual(await mini.evaluate(() => timelineCard()), {
+      title: '一起玩《山路玻璃车》', query: 'game=cargo', imageUrl: 'assets/hub/cargo.png',
+    });
+    await mini.evaluate(() => showGame({ query: { game: 'parking' } }));
+    await mini.waitForFunction(() => gameHub.activeId === 'parking');
+    assert.equal(await mini.evaluate(() => friendCard().query), 'game=parking');
+    await mini.evaluate(() => showGame({ query: { game: 'unknown' } }));
+    assert.equal(await mini.evaluate(() => gameHub.activeId), 'parking');
+    await mini.evaluate(() => showGame({ query: { game: 'hub' } }));
+    assert.equal(await mini.evaluate(() => gameHub.activeId), null);
     await mini.close();
 
     await page.addInitScript(() => { window.requestAnimationFrame = callback => { window.tick = callback; }; });

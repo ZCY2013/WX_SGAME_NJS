@@ -8,23 +8,11 @@ function windowInfo() {
   return wx.getWindowInfo ? wx.getWindowInfo() : wx.getSystemInfoSync();
 }
 
-function defenseInsets(width, height) {
-  const { safeArea: area } = windowInfo();
-  const menu = wx.getMenuButtonBoundingClientRect?.();
-  // The safe rectangle and capsule can still describe the previous orientation.
-  const fits = area && area.left >= 0 && area.right <= width && area.top >= 0 &&
-    area.bottom <= height && area.right - area.left >= width * .7 && area.bottom - area.top >= height * .7;
-  const menuFits = height > width && menu && menu.right <= width && menu.bottom > 0 && menu.bottom < height * .2;
-  return { left: fits ? area.left : 0, right: fits ? width - area.right : 0,
-    top: Math.max(fits ? area.top : 0, menuFits ? menu.bottom : 0), bottom: fits ? height - area.bottom : 0 };
-}
-
 export const GAMES = [
   { id: 'race', title: '小小赛车手', subtitle: '穿过隧道，追上风', detail: '水果加速 · 跳台飞跃', color: '#E8763E', background: '#F6DFC5' },
   { id: 'cargo', title: '山路玻璃车', detail: '重载运输 · 稳住货箱', color: '#3A8069', background: '#DCE5CA' },
   { id: 'parking', title: '倒车入港', detail: '精准操控 · 挂车入位', color: '#38788F', background: '#DCE7F0' },
   { id: 'arena', title: '碰碰车擂台', detail: '碰撞竞技 · 冲刺出招', color: '#A54A6E', background: '#E2D7ED' },
-  { id: 'wasteland', title: '黄沙旧道', detail: '单车守线 · 武器三选一', color: '#996024', background: '#EBC499', cover: 'wasteland.jpg' },
   { id: 'ski', title: '雪迹', detail: '自由滑雪 · 高山刻滑', color: '#35667E', background: '#C9E1ED', cover: 'ski.jpg' },
 ];
 
@@ -46,9 +34,15 @@ export default class GameHub {
       image.src = 'assets/hub/' + (game.cover || game.id + '.png');
     }
     this.resize();
+    screenCanvas.addEventListener('webglcontextrestored', () => this.resize(this.lastResizeEvent));
     for (const name of ['TouchStart', 'TouchMove', 'TouchEnd', 'TouchCancel']) wx['on' + name](event => this.touch(name, event));
     wx.onHide(() => { this.hidden = true; this.session?.hide(); this.returnTouches.clear(); });
-    wx.onShow(() => { this.hidden = false; this.session?.show(); this.resize(); });
+    wx.onShow(options => {
+      this.hidden = false;
+      this.openSharedGame(options);
+      this.session?.show();
+      this.resize();
+    });
     wx.onWindowResize?.(event => {
       this.lastResizeEvent = event?.size || event;
       this.resize(this.lastResizeEvent);
@@ -57,10 +51,30 @@ export default class GameHub {
       if (this.activeId === 'ski') this.session.memoryWarning();
     });
     GameGlobal.gameHub = this;
+    const share = () => this.shareCard();
+    wx.onShareAppMessage?.(share);
+    wx.onShareTimeline?.(share);
+    wx.showShareMenu?.({ menus: wx.onShareTimeline ? ['shareAppMessage', 'shareTimeline'] : ['shareAppMessage'] });
+    this.openSharedGame(wx.getLaunchOptionsSync?.());
     requestAnimationFrame(time => this.loop(time));
   }
 
   get session() { return this.sessions.get(this.activeId); }
+
+  shareCard() {
+    const game = GAMES.find(card => card.id === (this.loading?.name || this.activeId));
+    if (!game) return { title: '来小小游乐场，选个游戏一起玩', query: 'game=hub' };
+    return { title: '一起玩《' + game.title + '》', query: 'game=' + game.id,
+      imageUrl: 'assets/hub/' + (game.cover || game.id + '.png') };
+  }
+
+  openSharedGame(options) {
+    const id = options?.query?.game;
+    if (id !== 'hub' && !GAMES.some(game => game.id === id)) return;
+    if (id === (this.loading?.name || this.activeId || 'hub')) return;
+    if (this.loading || this.activeId) this.home();
+    if (id !== 'hub') this.launch(id);
+  }
 
   launch(id) {
     const card = GAMES.find(game => game.id === id);
@@ -68,7 +82,6 @@ export default class GameHub {
     this.session?.hide();
     this.returnTouches.clear();
     this.error = '';
-    if (id === 'wasteland') return this.launchWasteland();
     if (id === 'ski') return this.launchSki();
     return this.launchVehicle(card);
   }
@@ -105,34 +118,6 @@ export default class GameHub {
     }
   }
 
-  async launchWasteland() {
-    const pending = { name: 'wasteland', title: '黄沙旧道', progress: 0 };
-    this.loading = pending;
-    try {
-      if (!await this.loadPackage('wasteland', pending)) return;
-      let session = this.sessions.get('wasteland');
-      if (!session) {
-        session = await GameGlobal.wasteland.createSession({
-          ctx: this.ctx, image: () => wx.createImage(), base: 'wasteland/',
-          rotateLandscape: true, home: () => this.home(),
-          sound: name => {
-            if (!this.defenseAudio) this.defenseAudio = wx.createInnerAudioContext();
-            this.defenseAudio.stop(); this.defenseAudio.volume = .22;
-            this.defenseAudio.src = 'wasteland/' + name + '.wav'; this.defenseAudio.play();
-          },
-          silence: () => this.defenseAudio?.stop(),
-          insets: defenseInsets,
-        });
-        if (this.loading !== pending) return;
-        this.sessions.set('wasteland', session);
-      } else session.reset();
-      this.activeId = 'wasteland';
-      this.resize(this.lastResizeEvent);
-      this.orient('portrait');
-      this.loading = null;
-    } catch (err) { if (this.loading === pending) this.fail(err); }
-  }
-
   async launchSki() {
     const pending = { name: 'ski', title: '雪迹', progress: 0, stage: '' };
     this.loading = pending;
@@ -166,13 +151,11 @@ export default class GameHub {
   home() {
     this.loading?.download?.cancel();
     this.loading = null;
-    const wasDefense = this.activeId === 'wasteland';
     this.session?.hide();
     if (this.activeId === 'ski') this.releaseSki();
     this.activeId = null;
     this.returnTouches.clear();
     this.resize();
-    if (wasDefense) this.orient('landscape');
   }
 
   fail(error) {
@@ -189,16 +172,6 @@ export default class GameHub {
     this.sessions.delete('ski');
   }
 
-  orient(value) {
-    const previous = this.lastResizeEvent;
-    const refresh = () => {
-      if ((this.activeId === 'wasteland') !== (value === 'portrait')) return;
-      // A late completion must not overwrite dimensions delivered by onWindowResize.
-      this.resize(this.lastResizeEvent !== previous ? this.lastResizeEvent : undefined);
-    };
-    wx.setDeviceOrientation?.({ value, complete: refresh });
-  }
-
   resize(size) {
     const info = windowInfo();
     const reported = size?.windowWidth > 0 && size?.windowHeight > 0 ? size : info;
@@ -206,20 +179,14 @@ export default class GameHub {
     if (!(width > 0 && height > 0)) return;
     this.width = width; this.height = height;
     this.staticFrame = null;
+    this.raceOverlayReady = false;
     const ratio = PIXEL_RATIO;
     const pixelsWide = Math.round(width * ratio), pixelsHigh = Math.round(height * ratio);
     if (this.overlay.width !== pixelsWide) this.overlay.width = pixelsWide;
     if (this.overlay.height !== pixelsHigh) this.overlay.height = pixelsHigh;
     this.ctx.setTransform(this.overlay.width / this.width, 0, 0, this.overlay.height / this.height, 0, 0);
-    // Keep the 2D texture economical while presenting it across the native screen.
-    const screenRatio = this.activeId === 'wasteland' ? info.pixelRatio || PIXEL_RATIO : ratio;
-    this.world.resize(this.width, this.height, screenRatio);
+    this.world.resize(this.width, this.height, ratio);
     this.session?.resize(this.width, this.height);
-    // Rotation clears the onscreen buffer and WeChat can defer the next animation frame.
-    if (this.activeId === 'wasteland' && !this.hidden) {
-      this.session.draw();
-      this.world.present(this.overlay, true);
-    }
   }
 
   touch(type, event) {
@@ -232,6 +199,10 @@ export default class GameHub {
       if (type !== 'TouchStart') return;
       const finger = event.changedTouches?.[0];
       if (!finger) return;
+      if (this.shareButton && contains(this.shareButton, finger)) {
+        wx.shareAppMessage(this.shareCard());
+        return;
+      }
       const button = this.buttons.find(b => contains(b, finger));
       if (button) this.launch(button.id);
       return;
@@ -254,7 +225,8 @@ export default class GameHub {
   }
 
   homeButton() {
-    if (!this.activeId || this.activeId === 'wasteland') return null;
+    if (!this.activeId) return null;
+    if (this.activeId === 'ski') return this.session.homeButton;
     if (this.activeId !== 'race') return { x: 12, y: 12, w: 96, h: 36 };
     return { x: this.width / 2 - 60, y: this.height - 46, w: 120, h: 36 };
   }
@@ -274,16 +246,25 @@ export default class GameHub {
     const margin = compact || w < 620 ? 16 : 36;
     this.label('小小游乐场', margin, short ? 31 : 42, compact || short ? 25 : 30);
     this.label('选一个游戏开始玩', margin, short ? 61 : 77, 14, '#526B67');
+    if (wx.shareAppMessage) {
+      const b = { x: margin + 128, y: short ? 45 : 61, w: 88, h: 32 };
+      this.shareButton = b;
+      rounded(c, b.x, b.y, b.w, b.h, 16, '#173F47');
+      this.label('分享大厅', b.x + b.w / 2, b.y + b.h / 2, 14, '#FFFFFF', 'center');
+    }
     const gap = short ? 12 : 16, y = short ? 86 : 106, bottom = 32;
     const columns = compact ? 2 : (w >= 700 || h < 320) ? GAMES.length : 3;
     const rows = Math.ceil(GAMES.length / columns);
     const cardWidth = Math.min(260, (w - margin * 2 - (columns - 1) * gap) / columns);
     const cardHeight = Math.min(compact ? 228 : 300, (h - y - bottom - (rows - 1) * gap) / rows);
     const sideBySide = !compact && cardHeight < 140;
-    const left = (w - columns * cardWidth - (columns - 1) * gap) / 2;
-    this.buttons = GAMES.map((game, i) => ({ id: game.id,
-      x: left + i % columns * (cardWidth + gap),
-      y: y + Math.floor(i / columns) * (cardHeight + gap), w: cardWidth, h: cardHeight }));
+    this.buttons = GAMES.map((game, i) => {
+      const row = Math.floor(i / columns);
+      const count = Math.min(columns, GAMES.length - row * columns);
+      const left = (w - count * cardWidth - (count - 1) * gap) / 2;
+      return { id: game.id, x: left + i % columns * (cardWidth + gap),
+        y: y + row * (cardHeight + gap), w: cardWidth, h: cardHeight };
+    });
     for (let i = 0; i < GAMES.length; i++) {
       const game = GAMES[i], b = this.buttons[i];
       rounded(c, b.x, b.y, b.w, b.h, 20, '#FFFFFF');
@@ -315,7 +296,7 @@ export default class GameHub {
   drawLoading() {
     const c = this.ctx, x = this.width/2, y = this.height/2;
     c.fillStyle = '#252d29'; c.fillRect(0,0,this.width,this.height);
-    this.label(this.loading.title || '黄沙旧道',x,y-49,25,'#fff0cb','center');
+    this.label(this.loading.title,x,y-49,25,'#fff0cb','center');
     const progress = this.loading.progress;
     this.label(progress === 100 ? this.loading.stage || '正在准备场景' : '正在加载 '+progress+'%',x,y-14,15,'#ffbc68','center');
     const b = this.cancelLoadButton(); rounded(c,b.x,b.y,b.w,b.h,8,'#46564c');
@@ -325,7 +306,7 @@ export default class GameHub {
   loop(time) {
     if (!Number.isFinite(time)) time = Date.now();
     const staticFrame = this.loading ? [this.loading.name, this.loading.progress, this.loading.stage].join('|') :
-      !this.activeId ? ['home', this.covers.size, this.error].join('|') : null;
+      !this.activeId ? ['home', this.covers.size, this.error].join('|') : this.session?.staticScreen ?? null;
     if (staticFrame !== null && staticFrame === this.staticFrame) {
       requestAnimationFrame(next => this.loop(next));
       return;
@@ -335,21 +316,23 @@ export default class GameHub {
         this.staticFrame = staticFrame;
         const c = this.ctx;
         const ski = !this.loading && this.activeId === 'ski' ? this.session : null;
+        const race = !this.loading && this.activeId === 'race';
+        const reuseRaceOverlay = race && this.raceOverlayReady;
         let frame;
-        if (!ski) c.clearRect(0, 0, this.width, this.height);
+        if (!ski && !reuseRaceOverlay) c.clearRect(0, 0, this.width, this.height);
         if (this.loading) this.drawLoading();
-        else if (this.activeId === 'wasteland') this.session.frame(time);
         else if (this.session) {
           frame = this.session.frame(time);
           this.session.drawOverlay?.(this, this.activeCard);
-          const b = this.homeButton();
-          if (!ski || frame.redrawHud) {
+          if (!reuseRaceOverlay && (!ski || frame.redrawHud)) {
+            const b = this.homeButton();
             rounded(c, b.x, b.y, b.w, b.h, 18, '#173F47');
             this.label('返回大厅', b.x + b.w / 2, b.y + b.h / 2, 14, '#FFFFFF', 'center');
           }
         } else { this.world.render(); this.drawHome(); }
         if (ski?.present) ski.present(this.overlay, frame);
-        else this.world.present(this.overlay, this.activeId === 'wasteland', ski?.sceneCanvas, frame?.redrawScene, frame?.redrawHud);
+        else this.world.present(this.overlay, ski?.sceneCanvas, frame?.redrawScene, frame?.redrawHud ?? !reuseRaceOverlay);
+        this.raceOverlayReady = race;
       } catch (error) { this.fail(error); }
     }
     requestAnimationFrame(next => this.loop(next));

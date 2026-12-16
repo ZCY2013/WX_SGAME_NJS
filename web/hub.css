@@ -8,4 +8,7 @@
 @media(prefers-reduced-motion:reduce){.game,.cover img{transition:none}}
 
 .hub .games{grid-template-columns:repeat(2,minmax(0,480px));justify-content:center;margin-top:32px}
+.games article{position:relative;min-width:0}.games article .game{height:100%}
+.share{padding:8px 16px;border:1px solid #173f4740;border-radius:20px;background:var(--paper);color:var(--ink);font:inherit;font-size:14px;font-weight:bold;cursor:pointer}
+.games .share{position:absolute;top:12px;right:12px}.share:hover{background:var(--ink);color:var(--paper)}
 @media(max-width:620px){.hub .games{grid-template-columns:minmax(0,480px)}}
