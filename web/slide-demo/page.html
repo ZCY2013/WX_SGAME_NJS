@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>滑梯时光</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#234653;--action:#137d78;--paper:#fffdf6}
+body{margin:0;background:#a9e4f7;color:var(--ink);font:600 15px "PingFang SC","Microsoft YaHei",sans-serif;user-select:none;overflow:hidden}
+#park,#wipe{position:fixed;inset:0;width:100%;height:100%;pointer-events:none}
+#wipe{background:#fff5da;opacity:0}
+header{position:fixed;left:3%;right:3%;top:max(24px,env(safe-area-inset-top));display:flex;align-items:center;gap:12px}
+h1{font-size:clamp(23px,2.15vw,34px);font-weight:1000;letter-spacing:.06em;margin:0 auto 0 0;color:#174454;paint-order:stroke fill;-webkit-text-stroke:5px #fffdf5;filter:drop-shadow(0 3px 1px #36668130)}
+#mark{height:50px;width:54px;filter:drop-shadow(0 3px 1px #36668136)}
+button{color:inherit;border:0;font:inherit;cursor:pointer;background:none;border-radius:50px;padding:0;display:grid;place-items:center;transition:background .18s,transform .18s;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+button[hidden]{display:none}
+button:active{transform:scale(.94)}
+.group button{transition:transform .18s}
+:focus-visible{outline:3px solid #fc9736;outline-offset:2px}
+button svg,.icon{width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:2.1;stroke-linejoin:round;stroke-linecap:round}
+header button{background:var(--paper);width:44px;height:44px;box-shadow:0 4px 14px #1655601a,0 2px 2px #16556015}
+#deck{position:fixed;bottom:max(3.5vh,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);width:min(690px,94%);padding:15px 22px 10px;background:#fffdf7fa;border:1px solid #fff;border-radius:26px;box-shadow:0 9px 30px #55380829,0 3px 5px #603c0a0f}
+#views,.group,#transport{display:flex;align-items:center}
+#views{justify-content:space-between;gap:14px}
+.group{gap:4px;flex:1;justify-content:space-between}
+.group svg{width:42px;height:42px;margin-right:2px}
+.group b{margin-right:auto;white-space:nowrap}
+.group button{font-size:14px;padding:10px 12px;white-space:nowrap;color:#536b73}
+#divider{height:28px;width:1px;background:#dce4dc}
+@media(hover:hover){button:hover{background-color:#e2f2e9}header button:hover{transform:translateY(-2px)}}
+.group [aria-pressed=true]{background:var(--action);color:white;box-shadow:0 2px 5px #0a625629}
+#transport{margin-top:11px;border-top:1px solid #e4e7de;padding-top:8px;gap:8px}
+#transport button{width:32px;height:32px}
+#play svg{fill:currentColor;stroke-width:1.5}
+#seek{appearance:none;-webkit-appearance:none;cursor:pointer;height:28px;margin:0 6px;flex:1;min-width:0;background:transparent;--p:0%;--track:linear-gradient(90deg,#f88843 var(--p),#dae4df var(--p))}
+#seek::-webkit-slider-runnable-track{background:var(--track);height:6px;border-radius:8px}
+#seek::-webkit-slider-thumb{appearance:none;background:#ff843d;border:2px solid white;box-shadow:0 1px 4px #603e2540;width:16px;height:16px;margin-top:-5px;border-radius:50%}
+#seek::-moz-range-track{background:var(--track);height:6px;border-radius:8px}
+#seek::-moz-range-thumb{background:#ff843d;border:2px solid white;width:13px;height:13px;border-radius:50%}
+time{font:600 13px ui-monospace,Consolas,monospace}
+time span{color:#758689}
+.icon{width:19px;color:var(--action);margin:0 4px}
+#fail{position:fixed;inset:35% 5% auto;text-align:center}
+@media(max-width:710px){
+  #deck{padding:10px 12px 6px;border-radius:21px;bottom:max(14px,env(safe-area-inset-bottom))}
+  #views{gap:7px}.group{flex-wrap:wrap;justify-content:center;gap:3px}
+  .group b{margin:0 4px 0 0}.group svg{height:34px;width:34px}
+  .group button{padding:8px 7px;font-size:13px}
+  #transport{gap:2px;margin-top:7px;padding-top:4px}
+  header{gap:6px;top:max(14px,env(safe-area-inset-top))}header button{width:38px;height:38px}#mark{width:43px;height:42px}
+}
+@media(max-width:570px){
+  .group{display:grid;grid-template-columns:1fr 1fr}
+  .group b{justify-self:start}.group svg{justify-self:end}#divider{height:55px}
+  .group button{padding:7px 2px}time{font-size:12px}
+}
+@media(max-height:530px) and (min-width:571px){
+  #deck{bottom:6px;padding:5px 12px 3px;border-radius:17px}
+  #transport{margin-top:3px;padding-top:0}
+  .group svg{width:30px;height:30px}.group button{padding:6px 8px}
+  header{top:8px}#mark{height:38px}
+}
+</style>
+</head>
+<body>
+<canvas id="park" aria-label="小朋友爬上滑梯，四处张望，松开手滑向爸爸"></canvas>
+<div id="wipe"></div>
+<header>
+<svg id="mark" viewBox="0 0 56 50" fill="none" stroke-linecap="round" stroke-linejoin="round">
+ <path d="M6 43 16 15h10v28M10 33h16M13 24h13M18 14V5l11 4-11 4" stroke="#fffdf5" stroke-width="10"/>
+ <path d="M6 43 16 15h10v28M10 33h16M13 24h13" stroke="#168787" stroke-width="5"/>
+ <path d="M18 15V4l12 4-12 4" fill="#ff7041" stroke="#ed5d37" stroke-width="2"/>
+ <path d="M16 17c19-1 9 24 33 24" stroke="#fffdf5" stroke-width="14"/>
+ <path d="M16 17c19-1 9 24 33 24" stroke="#fa692e" stroke-width="9"/>
+ <path d="M16 15c19-1 9 24 33 24" stroke="#ffce49" stroke-width="5"/>
+</svg>
+<h1>滑梯时光</h1>
+<button id="sound" aria-label="开启声音" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M3 9h4l5-5v16l-5-5H3Z"/><path id="waves" d="m16 10 5 5m0-5-5 5"/></svg></button>
+<button id="full" aria-label="全屏"><svg viewBox="0 0 24 24"><path id="corners" d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></svg></button>
+</header>
+<div id="deck">
+ <div id="views" role="group" aria-label="切换视角">
+  <div class="group">
+   <svg viewBox="0 0 48 48" aria-hidden="true">
+    <circle cx="24" cy="24" r="24" fill="#ffedb9"/>
+    <path fill="#327fb0" d="M10 43q14-15 28 0-14 10-28 0"/>
+    <g fill="#ffbc89"><circle cx="8" cy="27" r="4"/><circle cx="40" cy="27" r="4"/><rect x="9" y="12" width="30" height="28" rx="13"/></g>
+    <path fill="#53322b" d="M8 26Q2 8 23 10q21-1 17 16l-6-7-7 2-4-4q-4 5-11 5l-2 5"/>
+    <g fill="#ffad19"><circle cx="12" cy="10" r="5"/><circle cx="36" cy="10" r="5"/><path d="M7 18a17 14 0 0 1 34 0"/></g>
+    <rect x="6" y="15" width="36" height="5" rx="3" fill="#ffcb38"/>
+    <g fill="#442e27"><circle cx="17" cy="27" r="2"/><circle cx="31" cy="27" r="2"/></g>
+    <path stroke="#984233" stroke-width="1.8" fill="none" d="M21 32q3 4 6 0"/>
+    <path stroke="#ff8876" stroke-linecap="round" stroke-width="3" d="M13 31h2m18 0h2"/>
+   </svg>
+   <b>小朋友</b>
+   <button aria-label="小朋友第一人称" aria-pressed="false">第一人称</button>
+   <button aria-label="小朋友第三人称" aria-pressed="true">第三人称</button>
+  </div>
+  <div id="divider"></div>
+  <div class="group">
+   <svg viewBox="0 0 48 48" aria-hidden="true">
+    <circle cx="24" cy="24" r="24" fill="#c5eee3"/>
+    <path fill="#138981" d="M9 43q15-16 30 0-15 10-30 0"/>
+    <g fill="#f8b781"><circle cx="9" cy="25" r="4"/><circle cx="39" cy="25" r="4"/><rect x="10" y="10" width="28" height="29" rx="12"/></g>
+    <path fill="#44302b" d="M9 25Q4 15 11 11 23-2 34 8q11 2 5 17l-4-8-6-3q-5 5-16 5l-2 6"/>
+    <g fill="none" stroke="#393337" stroke-width="2"><circle cx="17" cy="25" r="5.5"/><circle cx="31" cy="25" r="5.5"/><path d="M22 25h4M21 33q3 3 6 0"/></g>
+    <circle cx="17" cy="25" r="1.6"/><circle cx="31" cy="25" r="1.6"/>
+   </svg>
+   <b>爸爸</b>
+   <button aria-label="爸爸第一人称" aria-pressed="false">第一人称</button>
+   <button aria-label="爸爸第三人称" aria-pressed="false">第三人称</button>
+  </div>
+ </div>
+ <div id="transport">
+  <button id="play" aria-label="暂停"><svg viewBox="0 0 24 24"><path id="symbol" d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg></button>
+  <button id="restart" aria-label="从头播放"><svg viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 1 7M4 4v6h6"/></svg></button>
+  <input id="seek" type="range" min="0" max="16" step=".01" value="0" aria-label="剧情进度">
+  <time><output id="stamp">00:00</output><span> / 00:16</span></time>
+  <svg class="icon" viewBox="0 0 24 24" aria-label="循环播放"><path d="M3 12V9a3 3 0 0 1 3-3h14l-3-3m3 3-3 3m4 3v3a3 3 0 0 1-3 3H4l3-3m-3 3 3 3"/></svg>
+ </div>
+</div>
+<div id="fail">正在准备游乐场…</div>
+<!-- scene -->
+</body>
+</html>
