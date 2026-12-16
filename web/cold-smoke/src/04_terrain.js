@@ -100,34 +100,91 @@ function snowData(sunAz, only) {          // (only: 'snow' or 'fine', one of the
 const PATCH = { m: 6, sub: 20 };
 if (typeof Variants !== 'undefined') Variants.def('patchd', '脚下雪面网格', [['a', '一直最密'], ['b', '按画面高度']], 'b');
 
+/*terrain-worker{*/
 const Terrain = (() => {
   const T = { lift: [0, 0], LEVELS: 8, N: 256, G: 128, BIAS: 24, levels: [], ready: false, sheen: 0.55 };
   const N = T.N, G = T.G;
   let gfx, vb, fullGrid, ibRing = {}, pipe, pipeShadow, patchFine, patchHalf;
   const tmpH = new Float32Array(N * N), tmpN = new Uint16Array(N * N * 4), tmpS = new Uint16Array(N * N * 4);
   let sunX = 0, sunZ = -1;
+  const horizonRays = [];
   // the sun keeps its compass bearing all day (only its height changes), so the horizon toward it can be worked out once per texel
-  T.setSun = function (az) { sunX = Math.sin(az); sunZ = -Math.cos(az); };
-  const hzOut = [0, 0];
-  // how high the mountain rises toward the sun as seen from (x, z, h0): tangent of that horizon, and 1/distance to the crest that makes it.
-  // Walks outward in growing steps, reading each distance from the finest clipmap level that still resolves it.
-  function horizon(L, x, z, h0) {
-    let hz = -1, inv = 0, d = L.cell * 1.5;
-    for (let k = 0; k < 44 && d < 9000; k++, d *= 1.3) {
-      const sx = x + sunX * d, sz = z + sunZ * d;
-      let m = Math.max(L.l, Math.min(T.LEVELS - 1, Math.floor(Math.log2(d / 3))));
-      for (; m < T.LEVELS; m++) {
-        const Lm = T.levels[m]; if (!Lm.valid) continue;
-        const gx = Math.round(sx / Lm.cell), gz = Math.round(sz / Lm.cell);
-        const pd = Lm.pend;      // (rows still waiting to be made are not there yet: see the strips below)
-        if (gx < Lm.cx - 128 + pd[0] || gx > Lm.cx + 127 - pd[1] || gz < Lm.cz - 128 + pd[2] || gz > Lm.cz + 127 - pd[3]) continue;
-        const t = (Lm.H[texelIndex(gx, gz)] + HREF_SLOPE * gz * Lm.cell - h0) / d;
-        if (t > hz) { hz = t; inv = 1 / d; }
-        break;
-      }
-      if (m >= T.LEVELS) break;
+  T.setSun = function (az) { sunX = Math.sin(az); sunZ = -Math.cos(az); horizonRays.length = 0; };
+  function horizonRay(L) {
+    const steps = [];
+    for (let d = L.cell * 1.5; steps.length < 44 && d < 9000; d *= 1.3) {
+      const level = Math.max(L.l, Math.min(T.LEVELS - 1, Math.floor(Math.log2(d / 3))));
+      steps.push({ dx: sunX * d, dz: sunZ * d, d, level });
     }
-    hzOut[0] = hz; hzOut[1] = inv;
+    return horizonRays[L.l] = steps;
+  }
+  // All texels of an upload trace the same sun ray. At each distance, sample whole
+  // rectangles from the finest available level; only the uncovered strips need a coarser one.
+  const horizonX = new Uint8Array(N);
+  let horizonBase = new Float64Array(0), horizonSlope, horizonInv, rayEnded;
+  function horizonRect(L, xa, xb, za, zb) {
+    const w = xb - xa + 1, n = w * (zb - za + 1), c = L.cell;
+    if (n > horizonBase.length) {
+      horizonBase = new Float64Array(n); horizonSlope = new Float64Array(n);
+      horizonInv = new Float64Array(n); rayEnded = new Uint8Array(n);
+    }
+    horizonSlope.fill(-1, 0, n); horizonInv.fill(0, 0, n); rayEnded.fill(0, 0, n);
+    for (let z = za, i = 0; z <= zb; z++) {
+      const ref = HREF_SLOPE * (z * c);
+      for (let x = xa; x <= xb; x++) horizonBase[i++] = L.H[texelIndex(x, z)] + ref;
+    }
+    // First source index that rounds into or beyond a particular map cell.
+    function lowerBound(lo, hi, delta, cell, target) {
+      if (Math.round((lo * c + delta) / cell) >= target) return lo;
+      if (Math.round(((hi - 1) * c + delta) / cell) < target) return hi;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (Math.round((mid * c + delta) / cell) < target) lo = mid + 1;
+        else hi = mid;
+      }
+      return lo;
+    }
+    let ended = 0;
+    function sample(step, level, x0, x1, z0, z1) {
+      if (x0 >= x1 || z0 >= z1) return;
+      for (let l = level; l < T.levels.length; l++) {
+        const map = T.levels[l]; if (!map.valid) continue;
+        const p = map.pend, cell = map.cell;
+        const xlo = lowerBound(x0, x1, step.dx, cell, map.cx - 128 + p[0]);
+        const xhi = lowerBound(x0, x1, step.dx, cell, map.cx + 128 - p[1]);
+        if (xlo >= xhi) continue;
+        const zlo = lowerBound(z0, z1, step.dz, cell, map.cz - 128 + p[2]);
+        const zhi = lowerBound(z0, z1, step.dz, cell, map.cz + 128 - p[3]);
+        if (zlo >= zhi) continue;
+        for (let x = xlo; x < xhi; x++) horizonX[x - xa] = Math.round((x * c + step.dx) / cell) & 255;
+        for (let z = zlo; z < zhi; z++) {
+          const gz = Math.round((z * c + step.dz) / cell), row = (gz & 255) * N;
+          const ref = HREF_SLOPE * gz * cell, base = (z - za) * w;
+          for (let x = xlo - xa; x < xhi - xa; x++) {
+            const i = base + x;
+            const slope = (map.H[row + horizonX[x]] + ref - horizonBase[i]) / step.d;
+            if (slope > horizonSlope[i] && !rayEnded[i]) {
+              horizonSlope[i] = slope; horizonInv[i] = 1 / step.d;
+            }
+          }
+        }
+        if (xlo > x0) sample(step, l + 1, x0, xlo, z0, z1);
+        if (xhi < x1) sample(step, l + 1, xhi, x1, z0, z1);
+        if (zlo > z0) sample(step, l + 1, xlo, xhi, z0, zlo);
+        if (zhi < z1) sample(step, l + 1, xlo, xhi, zhi, z1);
+        return;
+      }
+      // Match the scalar ray's early exit when the sample lies outside every level.
+      for (let z = z0; z < z1; z++) for (let x = x0; x < x1; x++) {
+        const i = (z - za) * w + x - xa;
+        if (!rayEnded[i]) { rayEnded[i] = 1; ended++; }
+      }
+    }
+    const ray = horizonRays[L.l] || horizonRay(L);
+    for (const step of ray) {
+      sample(step, step.level, xa, xb + 1, za, zb + 1);
+      if (ended === n) break;
+    }
   }
   // height (minus the reference plane) read from a level's own grid, between its cells
   function bil(Lm, x, z) {
@@ -136,7 +193,47 @@ const Terrain = (() => {
     return lerp(lerp(Hm[texelIndex(x0, z0)], Hm[texelIndex(x1, z0)], tx), lerp(Hm[texelIndex(x0, z1)], Hm[texelIndex(x1, z1)], tx), tz);
   }
   const tn = { ok: false, x: 0, z: 0, h: 0, r: 0, d: 0 };
+  const scratchSurface = {};
+  let cachedCourse, cachedLoop, cachedGates;
+  // Overlapping strip borders and clipmap levels revisit the same world positions.
+  // Only the course masks are immutable; slope and lighting still use the current height maps.
+  function surfaceAt(x, z, level, cache) {
+    let s = scratchSurface;
+    if (cache) {
+      const h = Math.imul(x * 2, 73856093) ^ Math.imul(z * 2, 19349663);
+      const i = (h ^ (h >>> 16)) & (cache.length - 1);
+      s = cache[i] || (cache[i] = {});
+    }
+    if (!cache || s.x !== x || s.z !== z) {
+      s.x = x; s.z = z; s.den = Course.treeDensity(x, z); s.mw = Course.mountain(x, z);
+      s.ao = s.rock = undefined;
+    }
+    if (level <= 2 && s.ao === undefined) {
+      s.ao = 1;
+      if (s.den > 0.02) {
+        Course.nearTree(x, z, tn);
+        if (tn.ok) s.ao -= 0.6 * smooth(tn.r * 2.6, tn.r * 0.5, tn.d);
+      }
+    }
+    if (level <= 3 && s.rock === undefined) s.rock = s.mw < 0.002 && Course.rockAt ? Course.rockAt(x, z) : 0;
+    return s;
+  }
 
+/*}terrain-worker*/
+  // Broad phase for cosmetic snow clumps. Use the four resident half-metre
+  // samples, with headroom for relief between vertices. Outside the complete
+  // window the caller uses the procedural surface for every collision check.
+  T.particleCellTop = function (gx, gz) {
+    const L = T.levels[0];
+    if (!L?.valid || job) return Infinity;
+    const pending = L.pend;
+    if (gx < L.cx - 128 + pending[0] || gx >= L.cx + 127 - pending[1] ||
+        gz < L.cz - 128 + pending[2] || gz >= L.cz + 127 - pending[3]) return Infinity;
+    const H = L.H, ref = HREF_SLOPE * gz * L.cell;
+    const a = Math.max(H[texelIndex(gx, gz)], H[texelIndex(gx + 1, gz)]);
+    const b = Math.max(H[texelIndex(gx, gz + 1)], H[texelIndex(gx + 1, gz + 1)]) + HREF_SLOPE * L.cell;
+    return Math.max(a, b) + ref + 0.25;
+  };
   T.init = function (g) {
     gfx = g;
     for (let l = 0; l < T.LEVELS; l++) {
@@ -150,12 +247,13 @@ const Terrain = (() => {
     vb = gfx.buffer(v, 'vertex');
     const mk = (hx0, hx1, hz0, hz1) => {
       const idx = [], tiles = [];
-      for (let z = 0; z < G; z += 32) for (let x = 0; x < G; x += 32) {
+      const tileSize = gfx.threeActive ? 16 : 32;
+      for (let z = 0; z < G; z += tileSize) for (let x = 0; x < G; x += tileSize) {
         const first = idx.length;
-        const stride = G + 1, block = hx1 > hx0 ? T.ringBlock || 1 : 1;
-        for (let j = z; j < z + 32; j += block) for (let i = x; i < x + 32; i += block) {
+        const ring = hx1 > hx0, stride = G + 1, block = ring ? T.ringBlock || 1 : gfx.threeActive ? 8 : 1;
+        for (let j = z; j < z + tileSize; j += block) for (let i = x; i < x + tileSize; i += block) {
           const outside = i + block <= hx0 || i >= hx1 || j + block <= hz0 || j >= hz1;
-          if (block > 1 && outside) {
+          if (ring && block > 1 && outside) {
             // Match every boundary vertex, including the finer clipmap ring and adjacent tiles.
             const a = j * stride + i, center = a + block / 2 * (stride + 1);
             for (let n = 0; n < block; n++) {
@@ -170,16 +268,20 @@ const Terrain = (() => {
             }
           }
         }
-        if (idx.length > first) tiles.push({ x: x + 16 - G / 2, z: z + 16 - G / 2, first });
+        if (idx.length > first) tiles.push({ x: x + tileSize / 2 - G / 2, z: z + tileSize / 2 - G / 2, first });
       }
-      return { ib: gfx.buffer(new Uint32Array(idx), 'index'), n: idx.length, tiles };
+      const IndexArray = gfx.gl && (G + 1) * (G + 1) <= 65535 ? Uint16Array : Uint32Array;
+      return { ib: gfx.buffer(new IndexArray(idx), 'index'), n: idx.length, tiles, tileSize,
+        ranges: { offsets: new Int32Array(tiles.length), counts: new Int32Array(tiles.length), length: 0 } };
     };
     fullGrid = mk(0, 0, 0, 0);
     for (let ox = 0; ox < 2; ox++) for (let oz = 0; oz < 2; oz++) { const r = mk(32 + ox, 96 + ox, 32 + 12 + oz, 96 + 12 + oz); ibRing[ox + ',' + oz] = r; }
     // the fine patch: the same two triangles to a quad as the cells above, so that it can lie exactly in the surface it takes the place of
     // (twice: at PATCH.sub quads to a cell, and at half that for a picture under 600 pixels high, where the finer quads are smaller than
     // the pixels they are drawn into. See Variants 'patchd' below)
-    const mkPatch = sub => { const q = PATCH.m * 2 * sub, n = q + 1, pv = new Float32Array(n * n * 2), pi = new Uint32Array(q * q * 6); let k = 0;
+    const mkPatch = sub => { const q = PATCH.m * 2 * sub, n = q + 1;
+      const IndexArray = gfx.gl && n * n <= 65535 ? Uint16Array : Uint32Array;
+      const pv = new Float32Array(n * n * 2), pi = new IndexArray(q * q * 6); let k = 0;
       for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) { pv[k++] = i; pv[k++] = j; }
       // Keep adjacent rows in the GPU's vertex cache on this wide grid (241 vertices at the fine one).
       k = 0;
@@ -214,6 +316,7 @@ const Terrain = (() => {
     T.pipes = [pipe, pipeShadow];
   };
 
+/*terrain-worker{*/
   function texelIndex(gx, gz) { return (gz & 255) * N + (gx & 255); }
   // heights for cells [gx0..gx1] x [gz0..gz1] (inclusive) of a level, stored minus the reference plane
   function genHeights(L, gx0, gx1, gz0, gz1) {
@@ -221,48 +324,63 @@ const Terrain = (() => {
     for (let gz = gz0; gz <= gz1; gz++) { const z = gz * c, row = (gz & 255) * N, ref = HREF_SLOPE * z;
       for (let gx = gx0; gx <= gx1; gx++) H[row + (gx & 255)] = Course.height(gx * c, z, c) - ref; }
   }
+  // A full row or column is contiguous on the GPU even when world coordinates wrap.
+  function textureSpans(lo, hi) {
+    const end = lo | (N - 1);
+    return hi <= end || hi - lo + 1 === N ? [[lo, hi]] : [[lo, end], [end + 1, hi]];
+  }
   // upload a rect (heights + slopes/masks); neighbours must already be valid in L.H
   function uploadRect(L, gx0, gx1, gz0, gz1) {
     const c = L.cell, H = L.H, wx0 = L.cx - 128, wx1 = L.cx + 127, wz0 = L.cz - 128, wz1 = L.cz + 127;
     gx0 = Math.max(gx0, wx0); gx1 = Math.min(gx1, wx1); gz0 = Math.max(gz0, wz0); gz1 = Math.min(gz1, wz1);
     if (gx1 < gx0 || gz1 < gz0) return;
-    // split at the toroidal wrap
-    const xs = [], zs = [];
-    { let a = gx0; while (a <= gx1) { const b = Math.min(gx1, (a | 255)); xs.push([a, b]); a = b + 1; } }
-    { let a = gz0; while (a <= gz1) { const b = Math.min(gz1, (a | 255)); zs.push([a, b]); a = b + 1; } }
-    const doAO = L.l <= 2, cvL = T.levels[6], cvB = T.levels[7];
-    for (const [za, zb] of zs) for (const [xa, xb] of xs) {
-      const w = xb - xa + 1, h = zb - za + 1; let k = 0;
-      for (let gz = za; gz <= zb; gz++) for (let gx = xa; gx <= xb; gx++) {
-        const i = texelIndex(gx, gz), hc = H[i]; tmpH[k] = hc;
-        const xl = gx > wx0 ? H[texelIndex(gx - 1, gz)] : hc, xr = gx < wx1 ? H[texelIndex(gx + 1, gz)] : hc;
-        const zl = gz > wz0 ? H[texelIndex(gx, gz - 1)] : hc, zr = gz < wz1 ? H[texelIndex(gx, gz + 1)] : hc;
-        const sx = (xr - xl) / (((gx > wx0) + (gx < wx1)) * c || c), sz = (zr - zl) / (((gz > wz0) + (gz < wz1)) * c || c) + HREF_SLOPE;
-        const x = gx * c, z = gz * c;
-        let ao = 1; const den = Course.treeDensity(x, z);
-        if (doAO && den > 0.02) { Course.nearTree(x, z, tn); if (tn.ok) ao = 1 - 0.6 * smooth(tn.r * 2.6, tn.r * 0.5, tn.d); }
-        // on the mountain's walls: is this a hollow or a rib, measured across 64 m? Gullies fill with snow and sit in their own shade,
-        // crests are blown bare and see the whole sky. It rides in the ambient-light channel (ao - cv / 2).
-        const mw = Course.mountain(x, z);
-        if (mw > 0.002) {
-          let lap;
-          if (L.l === 7) lap = 0.6 * (xl + xr + zl + zr - 4 * hc) / 4096;
-          else if (L.l === 6) lap = ((gx - 2 >= wx0 ? H[texelIndex(gx - 2, gz)] : hc) + (gx + 2 <= wx1 ? H[texelIndex(gx + 2, gz)] : hc) + (gz - 2 >= wz0 ? H[texelIndex(gx, gz - 2)] : hc) + (gz + 2 <= wz1 ? H[texelIndex(gx, gz + 2)] : hc) - 4 * hc) / 4096;
-          else lap = (bil(cvL, x - 64, z) + bil(cvL, x + 64, z) + bil(cvL, x, z - 64) + bil(cvL, x, z + 64) - 4 * bil(cvL, x, z)) / 4096;
-          // most of the bend of the mountain's large shapes (the same measure across 192 m) is taken out again: what is left is the gullies
-          const big = L.l === 7 ? 0 : (bil(cvB, x - 192, z) + bil(cvB, x + 192, z) + bil(cvB, x, z - 192) + bil(cvB, x, z + 192) - 4 * bil(cvB, x, z)) / 36864;
-          ao -= 0.5 * clamp((lap - 0.75 * big) * 22, -0.5, 0.6) * Math.min(1, mw * 4);
-        }
-        tmpN[k * 4] = toHalf(sx); tmpN[k * 4 + 1] = toHalf(sz); tmpN[k * 4 + 2] = toHalf(ao); tmpN[k * 4 + 3] = toHalf(den);
-        horizon(L, x, z, hc + HREF_SLOPE * z);
-        tmpS[k * 4] = toHalf(clamp(hzOut[0], -1, 6)); tmpS[k * 4 + 1] = toHalf(hzOut[1]); tmpS[k * 4 + 2] = toHalf(hc);
-        // (the richer mountain: a boulder or the face of a drop on the run rides in the same channel, below zero, where the walls never are)
-        const rk = L.l <= 3 && mw < 0.002 && Course.rockAt ? Course.rockAt(x, z) : 0;
-        tmpS[k * 4 + 3] = toHalf(rk > 0 ? -rk : mw); k++;
+    const xs = textureSpans(gx0, gx1), zs = textureSpans(gz0, gz1);
+    const cache = T.surfaceCache, cvL = T.levels[6], cvB = T.levels[7];
+    if (cache) {
+      const gates = typeof Gates !== 'undefined' && Gates.enabled;
+      if (cachedCourse !== Course.segs || cachedLoop !== Course.loop || cachedGates !== gates) {
+        cache.fill(null); cachedCourse = Course.segs; cachedLoop = Course.loop; cachedGates = gates;
       }
-      gfx.updateTexture(L.hTex, xa & 255, za & 255, w, h, tmpH.subarray(0, w * h));
-      gfx.updateTexture(L.nTex, xa & 255, za & 255, w, h, tmpN.subarray(0, w * h * 4));
-      gfx.updateTexture(L.sTex, xa & 255, za & 255, w, h, tmpS.subarray(0, w * h * 4));
+    }
+    for (const [za, zb] of zs) for (const [xa, xb] of xs) {
+      const w = xb - xa + 1, h = zb - za + 1;
+      const x0 = w === N ? 0 : xa & 255, y0 = h === N ? 0 : za & 255;
+      // Trace in world order, then write in texture order. Bound the ray scratch space
+      // on a full rebuild while preparing each GPU rectangle in the existing buffers.
+      const rowsPerBatch = Math.floor(4096 / w);
+      for (let z = za; z <= zb; z += rowsPerBatch) {
+        const end = Math.min(zb, z + rowsPerBatch - 1);
+        horizonRect(L, xa, xb, z, end);
+        for (let gz = z, ray = 0; gz <= end; gz++) for (let gx = xa; gx <= xb; gx++, ray++) {
+          const k = ((gz & 255) - y0) * w + (gx & 255) - x0;
+          const i = texelIndex(gx, gz), hc = H[i]; tmpH[k] = hc;
+          const xl = gx > wx0 ? H[texelIndex(gx - 1, gz)] : hc, xr = gx < wx1 ? H[texelIndex(gx + 1, gz)] : hc;
+          const zl = gz > wz0 ? H[texelIndex(gx, gz - 1)] : hc, zr = gz < wz1 ? H[texelIndex(gx, gz + 1)] : hc;
+          const sx = (xr - xl) / (((gx > wx0) + (gx < wx1)) * c || c), sz = (zr - zl) / (((gz > wz0) + (gz < wz1)) * c || c) + HREF_SLOPE;
+          const x = gx * c, z = gz * c;
+          const surface = surfaceAt(x, z, L.l, cache), den = surface.den, mw = surface.mw;
+          let ao = L.l <= 2 ? surface.ao : 1;
+          // on the mountain's walls: is this a hollow or a rib, measured across 64 m? Gullies fill with snow and sit in their own shade,
+          // crests are blown bare and see the whole sky. It rides in the ambient-light channel (ao - cv / 2).
+          if (mw > 0.002) {
+            let lap;
+            if (L.l === 7) lap = 0.6 * (xl + xr + zl + zr - 4 * hc) / 4096;
+            else if (L.l === 6) lap = ((gx - 2 >= wx0 ? H[texelIndex(gx - 2, gz)] : hc) + (gx + 2 <= wx1 ? H[texelIndex(gx + 2, gz)] : hc) + (gz - 2 >= wz0 ? H[texelIndex(gx, gz - 2)] : hc) + (gz + 2 <= wz1 ? H[texelIndex(gx, gz + 2)] : hc) - 4 * hc) / 4096;
+            else lap = (bil(cvL, x - 64, z) + bil(cvL, x + 64, z) + bil(cvL, x, z - 64) + bil(cvL, x, z + 64) - 4 * bil(cvL, x, z)) / 4096;
+            // most of the bend of the mountain's large shapes (the same measure across 192 m) is taken out again: what is left is the gullies
+            const big = L.l === 7 ? 0 : (bil(cvB, x - 192, z) + bil(cvB, x + 192, z) + bil(cvB, x, z - 192) + bil(cvB, x, z + 192) - 4 * bil(cvB, x, z)) / 36864;
+            ao -= 0.5 * clamp((lap - 0.75 * big) * 22, -0.5, 0.6) * Math.min(1, mw * 4);
+          }
+          tmpN[k * 4] = toHalf(sx); tmpN[k * 4 + 1] = toHalf(sz); tmpN[k * 4 + 2] = toHalf(ao); tmpN[k * 4 + 3] = toHalf(den);
+          tmpS[k * 4] = toHalf(clamp(horizonSlope[ray], -1, 6)); tmpS[k * 4 + 1] = toHalf(horizonInv[ray]); tmpS[k * 4 + 2] = toHalf(hc);
+          // (the richer mountain: a boulder or the face of a drop on the run rides in the same channel, below zero, where the walls never are)
+          const rk = L.l <= 3 ? surface.rock : 0;
+          tmpS[k * 4 + 3] = toHalf(rk > 0 ? -rk : mw);
+        }
+      }
+      gfx.updateTexture(L.hTex, x0, y0, w, h, tmpH.subarray(0, w * h));
+      gfx.updateTexture(L.nTex, x0, y0, w, h, tmpN.subarray(0, w * h * 4));
+      gfx.updateTexture(L.sTex, x0, y0, w, h, tmpS.subarray(0, w * h * 4));
     }
   }
   // ---- the strips that scroll into a level are not all made in the frame the window moves (Variants 'pslice' b). The mesh draws only the
@@ -286,11 +404,13 @@ const Terrain = (() => {
   function dropQueue(L) { for (let i = SQ.length - 1; i >= 0; i--) if (!L || SQ[i].L === L) SQ.splice(i, 1); for (const M of L ? [L] : T.levels) M.pend.fill(0); }
   const target = (L, camX, camZ) => { const c = L.cell; tgt[0] = Math.floor(camX / (2 * c)) * 2; tgt[1] = Math.floor((camZ / c - T.BIAS) / 2) * 2; return tgt; }, tgt = [0, 0];
   // returns number of texels generated
-  function updateLevel(L, camX, camZ, force, later) {
+  function updateLevel(L, camX, camZ, force, later, heightsOnly = false) {
     const tx = target(L, camX, camZ)[0], tz = tgt[1];
     if (!L.valid || force || Math.abs(tx - L.cx) >= 200 || Math.abs(tz - L.cz) >= 200) {
       dropQueue(L);
-      L.cx = tx; L.cz = tz; L.valid = true; genHeights(L, tx - 128, tx + 127, tz - 128, tz + 127); uploadRect(L, tx - 128, tx + 127, tz - 128, tz + 127); return N * N;
+      L.cx = tx; L.cz = tz; L.valid = true; genHeights(L, tx - 128, tx + 127, tz - 128, tz + 127);
+      if (!heightsOnly) uploadRect(L, tx - 128, tx + 127, tz - 128, tz + 127);
+      return N * N;
     }
     const dx = tx - L.cx, dz = tz - L.cz; if (!dx && !dz) return 0;
     L.cx = tx; L.cz = tz; let n = 0; const rects = [], mg = L.l === 6 ? 2 : 1;      // (mg: texels this close to the new strip were worked out with a neighbour missing)
@@ -298,7 +418,7 @@ const Terrain = (() => {
     if (dz > 0) rects.push([tx - 128, tx + 127, tz + 128 - dz, tz + 127, 3, dz]); else if (dz < 0) rects.push([tx - 128, tx + 127, tz - 128, tz - 129 - dz, 2, -dz]);
     if (later) { for (const r of rects) stripJob(L, r, r[4], r[5], mg); return 0; }
     for (const r of rects) { genHeights(L, r[0], r[1], r[2], r[3]); n += (r[1] - r[0] + 1) * (r[3] - r[2] + 1); }
-    for (const r of rects) uploadRect(L, r[0] - mg, r[1] + mg, r[2] - mg, r[3] + mg);
+    if (!heightsOnly) for (const r of rects) uploadRect(L, r[0] - mg, r[1] + mg, r[2] - mg, r[3] + mg);
     return n;
   }
   // coarse levels first: the finer ones read them when they look toward the sun
@@ -331,6 +451,20 @@ const Terrain = (() => {
     for (let l = 0; l < T.LEVELS; l++) T.levels.push({ l, cell: 0.5 * (1 << l), H: a.H[l], cx: a.cx[l], cz: a.cz[l], valid: true, pend: [0, 0, 0, 0], hTex: 'h', nTex: 'n', sTex: 's' });
     return 1;
   };
+  // Streaming starts from the same committed height maps that are on the GPU.
+  T.flushStrips = (limit = SQ.length) => runQueue(limit);
+  // Worker only. The display has already drawn these strips during recovery.
+  // Recreate just the missing heights from the same seed and camera position.
+  T.alignStream = function (x, z) {
+    for (const L of T.levels) updateLevel(L, x, z, false, false, true);
+  };
+  T.recordStream = function (rec) {
+    for (const L of T.levels) for (const field of ['hTex', 'nTex', 'sTex']) L[field] = { level: L.l, field };
+    gfx = { updateTexture(t, x, y, w, h, data) {
+      rec.push({ level: t.level, field: t.field, x, y, w, h, buffer: data.slice().buffer });
+    } };
+  };
+/*}terrain-worker*/
   Par.jobs.terrainUp = function (a) {
     const rec = [], keep = gfx;
     gfx = { updateTexture(t, x, y, w, h, d) { rec.push({ t, x, y, w, h, d: d.slice() }); } };
@@ -487,19 +621,36 @@ const Terrain = (() => {
     }
     // Looking up or down can put the ground projection all around the eye.
     if (high - low >= Math.PI - 0.001) return null;
-    // (17, not 16: half a tile plus one cell, for the finer level's blend that can move a vertex by up to a cell)
-    return [left, right].map(([x, z]) => ({ x, z, eye: x * c.pos[0] + z * c.pos[2], radius: 17 * (Math.abs(x) + Math.abs(z)) }));
+    return [left, right].map(([x, z]) => ({ x, z, eye: x * c.pos[0] + z * c.pos[2], radius: Math.abs(x) + Math.abs(z) }));
   }
-  function drawGrid(L, r, binding, planes) {
-    if (!planes) { gfx.draw(pipe, { ...binding, count: r.n }); return; }
+  function drawGrid(L, r, binding, planes, program = pipe) {
+    if (!planes) { gfx.draw(program, { ...binding, count: r.n }); return; }
+    const ranges = r.ranges;
+    ranges.length = 0;
+    // The clipmap morph can move a boundary vertex by one cell.
+    const margin = (r.tileSize / 2 + 1) * L.cell;
+    const [a, b] = planes;
+    const left = a.eye - a.radius * margin - .01, right = b.eye - b.radius * margin - .01;
     let first = -1;
-    for (const tile of r.tiles) {
-      const x = (L.cx + tile.x) * L.cell, z = (L.cz + tile.z) * L.cell;
-      const visible = planes.every(p => p.x * x + p.z * z + p.radius * L.cell >= p.eye - 0.01);
-      if (visible && first < 0) first = tile.first;
-      if (!visible && first >= 0) { gfx.draw(pipe, { ...binding, first, count: tile.first - first }); first = -1; }
+    for (let i = 0; i <= r.tiles.length; i++) {
+      const tile = r.tiles[i];
+      if (tile) {
+        const x = (L.cx + tile.x) * L.cell, z = (L.cz + tile.z) * L.cell;
+        if (a.x * x + a.z * z >= left && b.x * x + b.z * z >= right) {
+          if (first < 0) first = tile.first;
+          continue;
+        }
+      }
+      if (first >= 0) {
+        const count = (tile ? tile.first : r.n) - first;
+        if (gfx.gl) {
+          ranges.offsets[ranges.length] = first * r.ib.indexBytes;
+          ranges.counts[ranges.length++] = count;
+        } else gfx.draw(program, { ...binding, first, count });
+        first = -1;
+      }
     }
-    if (first >= 0) gfx.draw(pipe, { ...binding, first, count: r.n - first });
+    if (ranges.length) gfx.draw(program, { ...binding, count: r.n, ranges });
   }
   // the ordinary screen (Variants 'tcull' b): the tiles of each level that lie wholly outside the camera's view to the left or right are
   // not drawn. Measured on the user's iPhone the terrain is a quarter to a third of the frame; behind and beside the camera is most of it
@@ -545,10 +696,18 @@ const Terrain = (() => {
     }
   };
   T.drawShadow = function (origin, maxLevel) {
+    // The sun camera's horizontal clip coordinate is independent of terrain height.
+    const m = Render.shadowVP;
+    let sides = null;
+    if (gfx.gl && m && m[4] === 0) {
+      const x = m[0], z = m[8], centre = x * origin[0] + z * origin[2] - m[12];
+      const radius = Math.abs(x) + Math.abs(z);
+      sides = [{ x, z, eye: centre - 1, radius }, { x: -x, z: -z, eye: -centre - 1, radius }];
+    }
     for (const L of T.levels) {
       if (L.l > maxLevel) break;
       const Lc = setLevelUniforms(L, origin), r = ringFor(L);
-      gfx.draw(pipeShadow, { u: uniS, tex: { tH: L.hTex, tHc: Lc.hTex }, vb: [vb], ib: r.ib, count: r.n });
+      drawGrid(L, r, { u: uniS, tex: { tH: L.hTex, tHc: Lc.hTex }, vb: [vb], ib: r.ib }, sides, pipeShadow);
     }
   };
   // the same horizon for things that are not terrain (skier, spray, dust, the air): level 3 texture (4 m cells, +-512 m) and its mapping.
@@ -584,8 +743,10 @@ const Terrain = (() => {
     return !job;
   };
   { const update = T.update; T.update = function (camX, camZ, force) { if (job) { if (!force) return 0; job = null; } return update(camX, camZ, force); }; }
+/*terrain-worker{*/
   return T;
 })();
+/*}terrain-worker*/
 
 // vertex-side clipmap sampling shared by the colour and shadow passes
 const TERRAIN_SSL = `
@@ -799,8 +960,14 @@ fn contactShade(wp: vec3f, L: vec3f) -> vec2f {
 fn frag(v: VOut) -> FOut {
   var o: FOut;
   let al: f32 = v.misc.x;
-  let s0: vec4f = tex(tN, v.uvn.xy); let s1: vec4f = tex(tNc, v.uvn.zw);
-  let sm: vec4f = mix(s0, s1, al);
+  // Clipmap fields only have level zero. In the interior of a ring the coarse
+  // height derivatives and horizon have exactly zero weight.
+  var sm: vec4f = texLod(tN, v.uvn.xy, 0.0);
+  var hz4: vec4f = texLod(tS, v.uvn.xy, 0.0);
+  if (al > 0.0) {
+    sm = mix(sm, texLod(tNc, v.uvn.zw, 0.0), al);
+    hz4 = mix(hz4, texLod(tSc, v.uvn.zw, 0.0), al);
+  }
   let wp: vec3f = v.wp; let toCam: vec3f = U.camPos.xyz - wp; let dist: f32 = length(toCam); let V: vec3f = toCam / dist;
   let L: vec3f = U.sunDir.xyz;
   let wxz: vec2f = wp.xz + U.origin.xz;
@@ -811,7 +978,6 @@ fn frag(v: VOut) -> FOut {
   let f1: f32 = smoothstep(420.0, 40.0, dist); let f2: f32 = smoothstep(46.0, 5.0, dist); let f3: f32 = smoothstep(420.0, 60.0, dist);
   let Nm: vec3f = normalize(vec3f(-sm.x, 1.0, -sm.y));
   // the mountain's own long shadow comes with a measure of how far up the walls this is
-  let hz4: vec4f = mix(tex(tS, v.uvn.xy), tex(tSc, v.uvn.zw), al);
   let mnt: f32 = saturate(hz4.w);
   // crags on the walls, finer than the mesh can carry: two sizes of sharp-crested relief
   let e1: vec4f = tex(tDetail, wxz / 341.33333 + vec2f(0.13, 0.71)); let e2: vec4f = tex(tDetail, wxz / 1024.0 + vec2f(0.57, 0.29));

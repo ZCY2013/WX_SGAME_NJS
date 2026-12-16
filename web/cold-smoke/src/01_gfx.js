@@ -148,11 +148,19 @@ function createGL(canvas, opt = {}) {
     r8: [gl.R8, gl.RED, gl.UNSIGNED_BYTE], depth: [gl.DEPTH_COMPONENT24, gl.DEPTH_COMPONENT, gl.UNSIGNED_INT],
   };
   const resources = opt.releaseOnExit ? new Map() : null;
+  const multiDraw = gl.getExtension('WEBGL_multi_draw');
   const eventCanvas = opt.surface?.canvas || canvas;
   const onContextLost = event => { event.preventDefault?.(); g.lost = true; };
   const boundTextures = resources ? [] : null;
+  const three = opt.surface?.createMountainRenderer?.(buildShader, SSL_SIZE);
+  const deferredMaterials = [];
   let activeUnit = 0;
   function bindTexture(handle, unit, edit = false) {
+    if (three) {
+      three.state.activeTexture(gl.TEXTURE0 + unit);
+      three.state.bindTexture(gl.TEXTURE_2D, handle, gl.TEXTURE0 + unit);
+      return;
+    }
     if (!edit && boundTextures && boundTextures[unit] === handle) return;
     if (!boundTextures || activeUnit !== unit) {
       gl.activeTexture(gl.TEXTURE0 + unit); activeUnit = unit;
@@ -171,9 +179,12 @@ function createGL(canvas, opt = {}) {
   const vaos = new Map();
   const g = {
     caps, gl,
+    get threeActive() { return !!three; },
+    renderFrame(fn) { if (three) three.frame(fn); else fn(); },
     dispose() {
       if (g.disposed) return;
       g.disposed = true;
+      three?.dispose();
       eventCanvas.removeEventListener?.('webglcontextlost', onContextLost);
       const lose = !opt.surface && gl.getExtension('WEBGL_lose_context');
       if (lose) lose.loseContext();
@@ -222,24 +233,42 @@ function createGL(canvas, opt = {}) {
     destroyTarget(T) { if (T && T.fb) { resources?.delete(T.fb); gl.deleteFramebuffer(T.fb); T.fb = null; } },
     buffer(data, kind, dynamic) {
       const b = { id: _gfxId++, kind, size: data.byteLength }; b.gl = own(gl.createBuffer(), gl.deleteBuffer); const tgt = kind === 'index' ? gl.ELEMENT_ARRAY_BUFFER : gl.ARRAY_BUFFER;
-      gl.bindVertexArray(null); gl.bindBuffer(tgt, b.gl); gl.bufferData(tgt, data, dynamic ? gl.DYNAMIC_DRAW : gl.STATIC_DRAW); return b;
+      if (kind === 'index') b.indexBytes = data instanceof Uint16Array ? 2 : 4;
+      const previousVao = three && kind === 'index' ? gl.getParameter(gl.VERTEX_ARRAY_BINDING) : null;
+      if (!three || kind === 'index') gl.bindVertexArray(null);
+      gl.bindBuffer(tgt, b.gl); gl.bufferData(tgt, data, dynamic ? gl.DYNAMIC_DRAW : gl.STATIC_DRAW);
+      if (previousVao) gl.bindVertexArray(previousVao);
+      return b;
     },
-    updateBuffer(b, byteOffset, data) { const tgt = b.kind === 'index' ? gl.ELEMENT_ARRAY_BUFFER : gl.ARRAY_BUFFER; gl.bindVertexArray(null); gl.bindBuffer(tgt, b.gl); gl.bufferSubData(tgt, byteOffset, data); },
-    destroyBuffer(b) { if (b && b.gl) { resources?.delete(b.gl); gl.deleteBuffer(b.gl); b.gl = null; } },
+    updateBuffer(b, byteOffset, data) {
+      const tgt = three ? gl.COPY_WRITE_BUFFER : b.kind === 'index' ? gl.ELEMENT_ARRAY_BUFFER : gl.ARRAY_BUFFER;
+      if (!three) gl.bindVertexArray(null);
+      gl.bindBuffer(tgt, b.gl); gl.bufferSubData(tgt, byteOffset, data);
+    },
+    destroyBuffer(b) { if (b && b.gl) { three?.forgetBuffer(b); resources?.delete(b.gl); gl.deleteBuffer(b.gl); b.gl = null; } },
     pipeline(desc) {
-      const src = buildShader(desc, 'glsl');
-      const mk = (type, s) => { const sh = own(gl.createShader(type), gl.deleteShader); gl.shaderSource(sh, s); gl.compileShader(sh); return sh; };
-      const vs = mk(gl.VERTEX_SHADER, src.vs), fs = mk(gl.FRAGMENT_SHADER, src.fs), prog = own(gl.createProgram(), gl.deleteProgram);
-      gl.attachShader(prog, vs); gl.attachShader(prog, fs); gl.linkProgram(prog);
-      const P = { id: _gfxId++, desc, prog, vs, fs, src, layout: uniformLayout(desc), ready: false, name: desc.name };
+      const P = { id: _gfxId++, desc, layout: uniformLayout(desc), ready: false, name: desc.name };
+      if (!three) compileLegacy(P);
       P.ubuf = new Float32Array(Math.max(4, P.layout.size));
+      if (three) {
+        if (g.hold?.(P.name)) deferredMaterials.push(P);
+        else three.prepare(P);
+      }
       if (resources) P.sent = new Float32Array(P.ubuf.length).fill(NaN);
       return P;
     },
-    release() { g.hold = null; return Promise.resolve(); },
+    release() {
+      g.hold = null;
+      for (const p of deferredMaterials) three?.prepare(p);
+      deferredMaterials.length = 0;
+      three?.finishWarmup();
+      return Promise.resolve();
+    },
     isReady: () => true,
     finishPipeline(P) {
-      if (P.ready) return; const prog = P.prog;
+      if (P.ready || three) return;
+      if (!P.prog) compileLegacy(P);
+      const prog = P.prog;
       if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
         const vl = gl.getShaderInfoLog(P.vs), fl = gl.getShaderInfoLog(P.fs), pl = gl.getProgramInfoLog(prog);
         const err = new Error('GLSL [' + P.name + ']\nVS: ' + vl + '\nFS: ' + fl + '\nLINK: ' + pl); err.vs = numberLines(P.src.vs); err.fs = numberLines(P.src.fs); throw err;
@@ -269,7 +298,9 @@ function createGL(canvas, opt = {}) {
       if (!T && g.screen) T = g.screen;
       gl.bindFramebuffer(gl.FRAMEBUFFER, T ? T.fb : null); curTarget = T; ysign = T ? -1 : 1;
       const w = T ? T.w : canvas.width, h = T ? T.h : canvas.height; gl.viewport(0, 0, w, h); g.passW = w; g.passH = h;
-      gl.frontFace(T ? gl.CW : gl.CCW);
+      if (!three) gl.frontFace(T ? gl.CW : gl.CCW);
+      if (three && o.color) three.state.buffers.color.setMask(true);
+      if (three && o.depth != null) three.state.buffers.depth.setMask(true);
       let bits = 0;
       if (o.color) { gl.colorMask(true, true, true, true); st.cm = true; gl.clearColor(o.color[0], o.color[1], o.color[2], o.color[3]); bits |= gl.COLOR_BUFFER_BIT; }
       if (o.depth != null) { gl.depthMask(true); st.dw = true; gl.clearDepth(o.depth); bits |= gl.DEPTH_BUFFER_BIT; }
@@ -287,10 +318,12 @@ function createGL(canvas, opt = {}) {
     // a framebuffer this layer did not make (the headset's), and a rectangle of it: drawn into as the canvas is, the right way up
     beginRaw(fb, x, y, w, h) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, fb); curTarget = null; ysign = 1; gl.viewport(x, y, w, h); g.passW = w; g.passH = h;
-      gl.frontFace(gl.CCW); curProg = null;
+      if (!three) gl.frontFace(gl.CCW);
+      curProg = null;
     },
     draw(P, d) {
       if (!d.count || d.instances === 0) return;
+      if (three) return three.draw(P, d, curTarget, g.passH);
       if (!P.ready) g.finishPipeline(P);
       const desc = P.desc;
       if (curProg !== P) { gl.useProgram(P.prog); curProg = P; gl.uniform1f(P.uy, ysign); if (P.ufbh) gl.uniform1f(P.ufbh, g.passH); }
@@ -360,7 +393,16 @@ function createGL(canvas, opt = {}) {
       }
       const mode = desc.topology === 'strip' ? gl.TRIANGLE_STRIP : desc.topology === 'lines' ? gl.LINES : gl.TRIANGLES, inst = d.instances == null ? 1 : d.instances;
       if (inst <= 0 || d.count <= 0) return;
-      if (d.ib) gl.drawElementsInstanced(mode, d.count, gl.UNSIGNED_INT, (d.first || 0) * 4, inst); else gl.drawArraysInstanced(mode, d.first || 0, d.count, inst);
+      if (d.ib) {
+        const bytes = d.ib.indexBytes, type = bytes === 2 ? gl.UNSIGNED_SHORT : gl.UNSIGNED_INT;
+        const spans = d.ranges;
+        if (!spans) gl.drawElementsInstanced(mode, d.count, type, (d.first || 0) * bytes, inst);
+        else if (spans.length > 1 && multiDraw?.multiDrawElementsWEBGL) {
+          multiDraw.multiDrawElementsWEBGL(mode, spans.counts, 0, type, spans.offsets, 0, spans.length);
+        } else {
+          for (let i = 0; i < spans.length; i++) gl.drawElements(mode, spans.counts[i], type, spans.offsets[i]);
+        }
+      } else gl.drawArraysInstanced(mode, d.first || 0, d.count, inst);
     },
     endFrame() { },
     resize() { },
@@ -372,8 +414,20 @@ function createGL(canvas, opt = {}) {
     },
     lost: false,
   };
+  function compileLegacy(p) {
+    p.src = buildShader(p.desc, 'glsl');
+    function compile(type, source) {
+      const shader = own(gl.createShader(type), gl.deleteShader);
+      gl.shaderSource(shader, source); gl.compileShader(shader);
+      return shader;
+    }
+    p.vs = compile(gl.VERTEX_SHADER, p.src.vs); p.fs = compile(gl.FRAGMENT_SHADER, p.src.fs);
+    p.prog = own(gl.createProgram(), gl.deleteProgram);
+    gl.attachShader(p.prog, p.vs); gl.attachShader(p.prog, p.fs); gl.linkProgram(p.prog);
+  }
   if (opt.surface) {
     opt.surface.resume = () => {
+      if (three) opt.surface.renderer.resetState();
       curProg = curTarget = null; st = {};
       if (boundTextures) boundTextures.length = 0;
       activeUnit = 0; gl.activeTexture(gl.TEXTURE0);

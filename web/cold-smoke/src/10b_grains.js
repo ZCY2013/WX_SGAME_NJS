@@ -303,9 +303,15 @@ const Grains = (() => {
   // (dt: the march step. A granule, gone without a mark where it lands, takes a coarser one: there are thousands of them a second)
   function impactT(p, v, vT, tau, dt, nb) {
     let ta = 0, tb = 0; dt = dt || 0.03;
+    let lastX = NaN, lastZ = NaN, top = Infinity;
     for (let t = dt; t < 3.5; t += dt) {
       kpos(q0, p, v, vT, tau, t);
-      if (q0[1] <= Course.height(q0[0], q0[2], 0.5)) { tb = t; break; }
+      const gx = Math.floor(q0[0] * 2), gz = Math.floor(q0[2] * 2);
+      if (gx !== lastX || gz !== lastZ) {
+        top = Terrain.particleCellTop(gx, gz);
+        lastX = gx; lastZ = gz;
+      }
+      if (q0[1] <= top && q0[1] <= Course.height(q0[0], q0[2], 0.5)) { tb = t; break; }
       ta = t;
     }
     if (!tb) return 3.5;

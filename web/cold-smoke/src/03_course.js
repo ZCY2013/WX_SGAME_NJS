@@ -93,6 +93,7 @@ const Course = ((vn1, vn2, h2U) => {
   };
   const FEATS = C.feats;      // (the module's own map; C.feats is swapped for a lap-aware view while the mountain loops: C.setLoop)
   const CH = 2048, NF = 20;       // metres per cache chunk, fields per metre
+  const terrainRows = new Array(512);
   const F = { baseY: 0, cx: 1, hw: 2, dish: 3, shoulder: 4, gul: 5, gw: 6, goff: 7, roll: 8, mog: 9, forest: 10, glade: 11, powder: 12, ridge: 13, wall: 14, rtail: 15, tilt: 16, bank: 17, enc: 18, gU: 19 };
   const chunks = new Map();
   // Adjacent terrain texels query the same nine tree cells for ambient occlusion.
@@ -121,7 +122,7 @@ const Course = ((vn1, vn2, h2U) => {
     C.style = (mt && mt.style) || 'hanyan';
     C.alpine = !!(mt && mt.alpine);
     KEY = hashU(C.seed) ^ hashU(HOME); KZ = Math.imul(KEY, 0x9e3779b1);
-    C.segs = []; FEATS.clear(); chunks.clear(); integ.clear(); rng = RNG(FIRST ^ KEY); planned = 0; lastTypes = []; deck = []; pairs = [];
+    C.segs = []; FEATS.clear(); chunks.clear(); terrainRows.fill(null); integ.clear(); rng = RNG(FIRST ^ KEY); planned = 0; lastTypes = []; deck = []; pairs = [];
     nearbyCells.fill(undefined);
     hand = []; dealt = []; toss = RNG(KEY + TOSS);
     const tv = typeof Variants !== 'undefined' ? Variants.val : {};
@@ -442,14 +443,21 @@ const Course = ((vn1, vn2, h2U) => {
   // how far beyond the nearest way down a point is: the edge of the run, or of a lane beside it (metres, negative inside). _lg: how deep in a
   // gully lane the point lies (0..1)
   let _lg = 0, _lb = 0, _lh = 0;
+  const laneSlices = new WeakMap();
   function edgeE(s, u, e, hw) {
     _lg = 0; _lb = 0; _lh = 0; const e0 = e; const ln = LV ? lanesAt(s) : null; if (!ln) return e;
     for (let i = 0; i < ln.length; i++) {
       const l = ln[i]; if (s < l.s0 || s > l.s1) continue;
-      const ul = laneU(l, s), d = Math.abs(u - ul), el = d - l.w;
+      let slice = laneSlices.get(l);
+      if (!slice) { slice = {}; laneSlices.set(l, slice); }
+      if (slice.s !== s) {
+        slice.s = s; slice.u = laneU(l, s);
+        slice.taper = smooth(l.s0 + 0.2 * l.L1, l.s0 + 1.3 * l.L1, s) * (1 - smooth(l.s1 - 1.3 * l.L2, l.s1 - 0.2 * l.L2, s));
+      }
+      const ul = slice.u, d = Math.abs(u - ul), el = d - l.w;
       // (the island and the gully's trough come and go along the whole of the lane's leaving and its return, never faster: grown only as
       // fast as the lane moved out, they rose a metre or more in a few metres of run, a ramp beside the edge that threw a skier)
-      const ks = smooth(l.s0 + 0.2 * l.L1, l.s0 + 1.3 * l.L1, s) * (1 - smooth(l.s1 - 1.3 * l.L2, l.s1 - 0.2 * l.L2, s));
+      const ks = slice.taper;
       // (the nearer of the two edges, but rounded where they are about as near: a plain min has a crease along the middle of an island,
       // and everything laid on e (the apron's rise, the banks) would stand up into a sharp crest there, which throws a skier crossing it)
       { const k = 8, q = Math.max(0, k - Math.abs(e - el)) / k; e = Math.min(e, el) - q * q * k * 0.25; }
@@ -558,12 +566,20 @@ const Course = ((vn1, vn2, h2U) => {
   const TR = 90;   // transition length between segments (m)
   const APRON = 36;      // (the richer mountain) metres of open slope beside the run before its banks climb
   const _pp = {};
-  function paramsAt(s, out) {
+  const ridgeFields = ['ridge'], integralFields = ['slope', 'rollL', 'gU'];
+  // Most metres lie entirely inside one segment and share its immutable parameters.
+  function readParams(s, out, fields = SEG_KEYS) {
     const sg = segAt(s), a = sg.p; let b = null, t = 0;
     const d0 = s - sg.s0, d1 = sg.s0 + sg.len - s;
     if (d0 < TR / 2 && sg.idx > 0) { b = C.segs[sg.idx - 1].p; t = 0.5 - 0.5 * smoother(0, TR / 2, d0); }
     else if (d1 < TR / 2) { if (sg.idx + 1 >= C.segs.length) planTo(s + 3000); b = C.segs[sg.idx + 1].p; t = 0.5 - 0.5 * smoother(0, TR / 2, d1); }
-    if (b) for (const k of SEG_KEYS) out[k] = a[k] + (b[k] - a[k]) * t; else for (const k of SEG_KEYS) out[k] = a[k];
+    if (!b) return a;
+    for (const k of fields) out[k] = a[k] + (b[k] - a[k]) * t;
+    return out;
+  }
+  function paramsAt(s, out) {
+    const p = readParams(s, out);
+    if (p !== out) for (const k of SEG_KEYS) out[k] = p[k];
     return out;
   }
   C.paramsAt = paramsAt;
@@ -572,7 +588,7 @@ const Course = ((vn1, vn2, h2U) => {
   // ridge, where they draw back, and that change is spread over the better part of a kilometre (a weighted mean of what the run does)
   function wallAt(s) {
     let a = 0, wt = 0;
-    for (let k = -4; k <= 4; k++) { const w = 5 - Math.abs(k); a += w * paramsAt(s + k * 112.5, _pw).ridge; wt += w; }
+    for (let k = -4; k <= 4; k++) { const w = 5 - Math.abs(k); a += w * readParams(s + k * 112.5, _pw, ridgeFields).ridge; wt += w; }
     return 1 - 0.72 * a / wt;
   }
   const _pw = {};
@@ -582,7 +598,7 @@ const Course = ((vn1, vn2, h2U) => {
   // (rtail: the ridge as it was up to that far above, fading with the distance)
   function tailAt(s) {
     let r = 0;
-    for (let k = 0; k <= 36; k++) r = Math.max(r, paramsAt(s - k * 25, _pw).ridge * (1 - smooth(0, 900, k * 25)));
+    for (let k = 0; k <= 36; k++) r = Math.max(r, readParams(s - k * 25, _pw, ridgeFields).ridge * (1 - smooth(0, 900, k * 25)));
     return r;
   }
   function chunk(ci) {
@@ -594,8 +610,8 @@ const Course = ((vn1, vn2, h2U) => {
     else { if (!integ.has(ci)) chunk(ci - 1); st = integ.get(ci); }
     c = new Float32Array((CH + 1) * NF); const base64 = new Float64Array(CH + 1);
     if (ci < 0) {   // above the start: a plain constant slope so there is something behind the camera
-      const p = paramsAt(0, _pp);
-      for (let i = 0; i <= CH; i++) { const s = ci * CH + i, o = i * NF; base64[i] = -p.slope * s; c[o + F.cx] = C.route ? 0 : centre(0, p.mean); c[o + F.hw] = p.hw; c[o + F.dish] = p.dish; c[o + F.shoulder] = p.shoulder; c[o + F.gw] = p.gw; c[o + F.forest] = p.forest; c[o + F.powder] = p.powder; c[o + F.wall] = wallAt(Math.max(0, s)); c[o + F.rtail] = 0; }
+      const p = readParams(0, _pp), wall = wallAt(0), cx = C.route ? 0 : centre(0, p.mean);
+      for (let i = 0; i <= CH; i++) { const s = ci * CH + i, o = i * NF; base64[i] = -p.slope * s; c[o + F.cx] = cx; c[o + F.hw] = p.hw; c[o + F.dish] = p.dish; c[o + F.shoulder] = p.shoulder; c[o + F.gw] = p.gw; c[o + F.forest] = p.forest; c[o + F.powder] = p.powder; c[o + F.wall] = wall; c[o + F.rtail] = 0; }
     } else {
       let y = st.baseY, rph = st.rollPh, gph = st.gPh, cxI = st.cxI;
       // how tall the valley's walls stand: worked out every 32 m, the metres between are filled in below
@@ -604,7 +620,7 @@ const Course = ((vn1, vn2, h2U) => {
       const T32 = new Float32Array(CH / 32 + 1); for (let j = 0; j <= CH / 32; j++) T32[j] = tailAt(ci * CH + j * 32);
       for (let i = 0; i <= CH; i++) { const j = Math.min(CH / 32 - 1, i >> 5), f = (i - j * 32) / 32; c[i * NF + F.rtail] = T32[j] + (T32[j + 1] - T32[j]) * f; }
       for (let i = 0; i <= CH; i++) {
-        const s = ci * CH + i, o = i * NF, p = paramsAt(s, _pp);
+        const s = ci * CH + i, o = i * NF, p = readParams(s, _pp);
         base64[i] = y; c[o + F.cx] = C.route ? cxI : centre(s, p.mean); c[o + F.enc] = p.enc; c[o + F.gU] = p.gU; c[o + F.hw] = p.hw; c[o + F.dish] = p.dish; c[o + F.shoulder] = p.shoulder; c[o + F.gul] = p.gul; c[o + F.gw] = p.gw;
         c[o + F.goff] = p.gAmp * Math.sin(gph); c[o + F.roll] = p.rollA * Math.sin(rph); c[o + F.mog] = p.mog; c[o + F.forest] = p.forest; c[o + F.glade] = p.glade; c[o + F.powder] = p.powder; c[o + F.ridge] = p.ridge;
         if (LV) { const sd = sideAt(s), nr = 1 - p.ridge; c[o + F.tilt] = sd[0] * nr; c[o + F.bank] = sd[1] * nr; }
@@ -612,7 +628,7 @@ const Course = ((vn1, vn2, h2U) => {
         // round, as skiers' own turns build them on a narrow way through trees (the outside is the side the run turns away from)
         if (C.route && p.enc > 0.3) { const k = clamp((headAt(s + 6) - headAt(s - 6)) / 12 * 75, -1, 1); c[o + F.bank] += -2.2 * k * smooth(0.3, 0.8, p.enc); }
         if (i < CH) {
-          const p2 = paramsAt(s + 0.5, _pp); if (LV) y -= p2.slope * pitchAt(s + 0.5); else y -= p2.slope; rph += TAU / p2.rollL; gph += TAU / (78 + 42 * p2.gU);
+          const p2 = readParams(s + 0.5, _pp, integralFields); if (LV) y -= p2.slope * pitchAt(s + 0.5); else y -= p2.slope; rph += TAU / p2.rollL; gph += TAU / (78 + 42 * p2.gU);
           // (经典编排: the centre line is the heading summed metre by metre, eased in over the first 300 m from straight down)
           if (C.route) cxI += Math.tan(clamp(headAt(s + 0.5), -0.9, 0.9)) * smooth(0, 300, s + 0.5);
         }
@@ -646,12 +662,25 @@ const Course = ((vn1, vn2, h2U) => {
     out.s = s; return out;
   }
   C.at = at;
+  // Clipmap samples across a row share the same course profile. Keep private,
+  // read-only rows separate from the mutable object exposed by C.at().
+  function terrainRow(s) {
+    const key = s * 2;
+    if (!Number.isInteger(key)) return at(s);
+    const index = key & 511;
+    let row = terrainRows[index];
+    if (!row) terrainRows[index] = row = {};
+    if (row.s !== s) at(s, row);
+    return row;
+  }
 
   // the large shapes of the mountain away from the run: ridges, peaks and the walls of the valley (e = distance beyond the edge of the run)
   function relief(x, z, e, cell) {
     const m = smooth(30, 900, e), mx = x / 1400, mz = z / 1400;
-    const r1 = 1 - Math.abs(vnoise2(mx, mz, 71)), r2 = 1 - Math.abs(vnoise2(mx * 2.3 + 5.1, mz * 2.3, 72)), r3 = 1 - Math.abs(vnoise2(mx * 5.1, mz * 5.1 + 2.2, 73));
-    return m * m * (r1 * r1 * 520 + r2 * r2 * 170 + (cell < 40 ? r3 * r3 * 60 : 30)) * (0.35 + 0.65 * smooth(0, 1500, e + 400 * vnoise2(mz * 0.7, mx * 0.7, 74)));
+    const r1 = 1 - Math.abs(vnoise2(mx, mz, 71)), r2 = 1 - Math.abs(vnoise2(mx * 2.3 + 5.1, mz * 2.3, 72));
+    let fine = 30;
+    if (cell < 40) { const r3 = 1 - Math.abs(vnoise2(mx * 5.1, mz * 5.1 + 2.2, 73)); fine = r3 * r3 * 60; }
+    return m * m * (r1 * r1 * 520 + r2 * r2 * 170 + fine) * (0.35 + 0.65 * smooth(0, 1500, e + 400 * vnoise2(mz * 0.7, mx * 0.7, 74)));
   }
   // gullies: in every cell of a jittered grid a cosine wave is laid ACROSS the slope (wave vector d = the slope turned a quarter turn)
   // and neighbouring cells are blended, so the crests run straight down the fall line and bend as the mountain turns. Writes
@@ -687,7 +716,7 @@ const Course = ((vn1, vn2, h2U) => {
 
   // ---- the height field.  cell = sampling spacing of the caller (m); wavelengths the caller cannot resolve are skipped.
   C.height = function (x, z, cell) {
-    const s = -z, c = at(s), u = x - c.cx, au = Math.abs(u), hw = c.hw;
+    const s = -z, c = terrainRow(s), u = x - c.cx, au = Math.abs(u), hw = c.hw;
     let h = c.baseY;
     const e = LV ? edgeE(s, u, au - hw, hw) : au - hw, lg = _lg, lh = _lh;
     // (the richer mountain: the dish levels off into the apron gently instead of at a crease, which was a lip just outside the run's edge)
@@ -728,14 +757,17 @@ const Course = ((vn1, vn2, h2U) => {
       if (w > 0.01) {
         const sg = u > 0 ? 1 : -1, D = 24;
         const gx = (relief(x + D, z, e + sg * D, cell) - hm) / D + sg * lerp(c.shoulder * (1 - rf), 0.36 * c.wall, smooth(60, 300, e)), gz = (relief(x, z + D, e, cell) - hm) / D + 0.36;
-        const sl = Math.hypot(gx, gz), K = 1.7 * Math.min(1, 1.4 / (sl + 1e-6)), dx = gz * K, dz = -gx * K;
-        // four sizes, each bent by the ones before it: buttresses and the great couloirs between them, then gullies, then runnels
-        gullies(x / 700 + 3.9, z / 700 + 8.2, dx, dz, 1213);
-        let g = 52 * m * (1.27 - 2 * Math.sqrt(Math.max(0, 0.5 - 0.5 * _er[0]))), ex = _er[1] * 0.5, ez = _er[2] * 0.5;      // sharp ribs, round gully floors
-        if (cell <= 40) { gullies(x / 260, z / 260, dx + ez * 1.4, dz - ex * 1.4, 911); g += 22 * (1.27 - 2 * Math.sqrt(Math.max(0, 0.5 - 0.5 * _er[0]))); ex += _er[1]; ez += _er[2]; }
-        if (cell <= 16) { gullies(x / 124 + 17.3, z / 124 - 5.1, dx + ez * 1.4, dz - ex * 1.4, 577); g += 10 * (1.27 - 2 * Math.sqrt(Math.max(0, 0.5 - 0.5 * _er[0]))); ex += _er[1] * 1.05; ez += _er[2] * 1.05; }
-        if (cell <= 4) { gullies(x / 59 - 8.7, z / 59 + 31.9, dx + ez * 1.4, dz - ex * 1.4, 353); g += 4.2 * (1.27 - 2 * Math.sqrt(Math.max(0, 0.5 - 0.5 * _er[0]))); }
-        hm += w * smooth(0.2, 0.7, sl) * (0.35 + 0.65 * m) * g;
+        const sl = Math.hypot(gx, gz);
+        if (sl > 0.2) {
+          const K = 1.7 * Math.min(1, 1.4 / (sl + 1e-6)), dx = gz * K, dz = -gx * K;
+          // four sizes, each bent by the ones before it: buttresses and the great couloirs between them, then gullies, then runnels
+          gullies(x / 700 + 3.9, z / 700 + 8.2, dx, dz, 1213);
+          let g = 52 * m * (1.27 - 2 * Math.sqrt(Math.max(0, 0.5 - 0.5 * _er[0]))), ex = _er[1] * 0.5, ez = _er[2] * 0.5;      // sharp ribs, round gully floors
+          if (cell <= 40) { gullies(x / 260, z / 260, dx + ez * 1.4, dz - ex * 1.4, 911); g += 22 * (1.27 - 2 * Math.sqrt(Math.max(0, 0.5 - 0.5 * _er[0]))); ex += _er[1]; ez += _er[2]; }
+          if (cell <= 16) { gullies(x / 124 + 17.3, z / 124 - 5.1, dx + ez * 1.4, dz - ex * 1.4, 577); g += 10 * (1.27 - 2 * Math.sqrt(Math.max(0, 0.5 - 0.5 * _er[0]))); ex += _er[1] * 1.05; ez += _er[2] * 1.05; }
+          if (cell <= 4) { gullies(x / 59 - 8.7, z / 59 + 31.9, dx + ez * 1.4, dz - ex * 1.4, 353); g += 4.2 * (1.27 - 2 * Math.sqrt(Math.max(0, 0.5 - 0.5 * _er[0]))); }
+          hm += w * smooth(0.2, 0.7, sl) * (0.35 + 0.65 * m) * g;
+        }
       }
       if (cell < 12 && m > 0.05) hm += m * 14 * vnoise2(x / 90, z / 90, 75) + (cell < 4 ? m * 4 * vnoise2(x / 23, z / 23, 76) : 0);
       if (w > 0.01 && cell <= 20) {
@@ -842,7 +874,7 @@ const Course = ((vn1, vn2, h2U) => {
     return u + 0.22 * Math.sin(1.9634954 * u + 1.7 + ph) + 0.035 * Math.sin(5.1050881 * u + 0.6 - 0.8 * ph);
   };
   // how far up into the mountain's own country a point lies (0 on the run and its shoulders, 1 high on the walls)
-  C.mountain = function (x, z) { const c = at(-z), u = x - c.cx, e = LV ? edgeE(-z, u, Math.abs(u) - c.hw, c.hw) : Math.abs(u) - c.hw; return smooth(30, 900, e); };
+  C.mountain = function (x, z) { const c = terrainRow(-z), u = x - c.cx, e = LV ? edgeE(-z, u, Math.abs(u) - c.hw, c.hw) : Math.abs(u) - c.hw; return smooth(30, 900, e); };
   const _g = [0, 0, 0];
   C.normal = function (x, z, d = 0.3) {
     const hx = C.height(x + d, z, 0.5) - C.height(x - d, z, 0.5), hz = C.height(x, z + d, 0.5) - C.height(x, z - d, 0.5);
@@ -852,7 +884,7 @@ const Course = ((vn1, vn2, h2U) => {
   // ---- trees: one candidate per jittered grid cell, fully deterministic
   const _t = { x: 0, z: 0, h: 0, r: 0, variant: 0, rot: 0, ok: false }; let _ridge = 0, _enc = 0;
   C.treeDensity = function (x, z) {
-    const s = -z; if (s < -400) return 0; const c = at(s), u = x - c.cx, au = Math.abs(u), e = LV ? edgeE(s, u, au - c.hw, c.hw) : au - c.hw;
+    const s = -z; if (s < -400) return 0; const c = terrainRow(s), u = x - c.cx, au = Math.abs(u), e = LV ? edgeE(s, u, au - c.hw, c.hw) : au - c.hw;
     let d = 0;
     if (e > 3) {
       const patch = 0.55 + 0.45 * vnoise2(x / 70, z / 70, 21);
@@ -936,14 +968,19 @@ const Course = ((vn1, vn2, h2U) => {
     return cell;
   }
   C.nearTree = function (x, z, out) {
-    const ci = Math.floor(x / TREE_CELL), cj = Math.floor(z / TREE_CELL); let best = 1e9; out.ok = false;
+    const ci = Math.floor(x / TREE_CELL), cj = Math.floor(z / TREE_CELL); let best2 = 1e18; out.ok = false;
     for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) {
       const t = nearbyTree(ci + a, cj + b); if (!t.ok) continue;
-      const d = Math.hypot(t.x - x, t.z - z); if (d < best) { best = d; out.ok = true; out.x = t.x; out.z = t.z; out.h = t.h; out.r = t.r; out.d = d; out.soft = false; }
+      const dx = t.x - x, dz = t.z - z, d2 = dx * dx + dz * dz;
+      if (d2 < best2) { best2 = d2; out.ok = true; out.x = t.x; out.z = t.z; out.h = t.h; out.r = t.r; out.soft = false; }
     }
     // (the saplings that mark a jump: they bend and shed their snow, they do not stop anyone. soft = brushed, never hit)
     // (once flags stand at those places instead of saplings, there is nothing there to brush: Gates bends its own flags)
-    if (!(typeof Gates !== 'undefined' && Gates.enabled)) C.markers(-z - 8, -z + 8, (mx, mz, mh) => { const d = Math.hypot(mx - x, mz - z); if (d < best) { best = d; out.ok = true; out.x = mx; out.z = mz; out.h = mh; out.r = mh * 0.17; out.d = d; out.soft = true; } });
+    if (!(typeof Gates !== 'undefined' && Gates.enabled)) C.markers(-z - 8, -z + 8, (mx, mz, mh) => {
+      const dx = mx - x, dz = mz - z, d2 = dx * dx + dz * dz;
+      if (d2 < best2) { best2 = d2; out.ok = true; out.x = mx; out.z = mz; out.h = mh; out.r = mh * 0.17; out.soft = true; }
+    });
+    if (out.ok) out.d = Math.hypot(out.x - x, out.z - z);
     return out;
   };
   // the spruce saplings that mark a jump, the way a line is marked on a mountain: a pair where the run-in begins and a pair beside the lip,

@@ -272,7 +272,7 @@ const Sky = (() => {
     let tFarA = Vista.farA, tFarB = Vista.farB;
     if (isRedrock) {
       if (bgTex) { alpMode = 2; tFarA = bgTex; }
-      else if (Vista.alpA) { alpMode = 1; tFarA = Vista.alpA; tFarB = Vista.alpB; }
+      else if (typeof TianjiProc3D !== 'undefined' || Vista.alpA) alpMode = 1;
     } else if (isTianji) {
       if (alpbg === 'b' && bgTex) {
         alpMode = 3;
@@ -282,6 +282,7 @@ const Sky = (() => {
         alpMode = 1;
       }
     }
+    if (alpMode === 1 && Vista.alpA) { tFarA = Vista.alpA; tFarB = Vista.alpB; }
     const bgSz = Vista.activeBgSize ? Vista.activeBgSize() : [2752, 1536];
     gfx.draw(pipeSky, { u: { au: [S.aurora(Render.time), 0.12, Render.time * 0.0035, Render.time], p: [S.nebDay * (NebDayV[Variants.val.nebday] ?? 1), S.nebNight * S.nebNightK * (NebNightV[Variants.val.nebnight] ?? 1), S.polar * lerp(0.5, 1, S.milk), lerp(1.0, S.nebSat, S.milk)], nr: b.nr, nu: [b.nu[0], b.nu[1], b.nu[2], b.nu[3] * S.nebShow()], nf: b.nf,
       sd: [S.disc[0], S.disc[1], S.disc[2], S.isMoon ? 0 : 1], mo: [md[0], md[1], md[2], S.moonVis], hi: [S.sunHi[0], S.sunHi[1], S.sunHi[2], S.night], fr: [S.sunFar[0] * wk, S.sunFar[1] * wk, S.sunFar[2] * wk, strobe + 0.5 * beacon],

@@ -9,4 +9,8 @@ export {
   PlaneGeometry, Points, PointsMaterial, RepeatWrapping, RingGeometry, Scene, Shape,
   ShapeGeometry, SphereGeometry, SRGBColorSpace, TorusGeometry, TubeGeometry, Vector3,
   WebGLRenderer,
+  AlwaysDepth, BatchedMesh, Camera, CustomBlending, DstColorFactor, EqualDepth,
+  FrontSide, GLBufferAttribute, GLSL3, InstancedBufferGeometry, InterleavedBufferAttribute,
+  LessDepth, LessEqualDepth, NoBlending, OneFactor, OneMinusSrcAlphaFactor, RawShaderMaterial,
+  SrcAlphaFactor, Texture, ZeroFactor,
 } from 'three';

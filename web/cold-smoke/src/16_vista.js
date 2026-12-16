@@ -154,7 +154,9 @@ const Vista = (() => {
   }
   V.ensureAlpine = function () {
     if (!gfx) return;
-    if (!V.alpA) {
+    // The procedural shader ray marches from tDetail. Only builds without it
+    // sample the two CPU-generated alpine panoramas.
+    if (typeof TianjiProc3D === 'undefined' && !V.alpA) {
       const f = buildAlpineFar(V.alpW, V.alpH);
       const mkT = (w, h, data) => { const t = gfx.texture({ w, h, format: 'rgba8', filter: 'linear', wrap: 'clamp', mips: true, data }); gfx.genMips(t); return t; };
       V.alpA = mkT(V.alpW, V.alpH, f.A);

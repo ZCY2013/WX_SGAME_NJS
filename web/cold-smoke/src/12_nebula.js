@@ -22,10 +22,17 @@ const Nebula = (() => {
   let gfx, texA, texB, tA, tB, pipeA, pipeB;
   N.init = function (g, res) {
     gfx = g; if (res) N.res = res;
+    if (N.fields && (N.fields[0].length !== N.res * N.res * 4 || N.fields[1].length !== NEB_TILE * NEB_TILE * 8)) N.fields = null;
     // (mipmapped: on a small screen its threads are finer than a pixel, and now that they move they would sparkle)
-    texA = gfx.texture({ w: N.res, h: N.res, format: 'rgba8', filter: 'linear', wrap: 'clamp', mips: true }); tA = gfx.target({ color: texA });
-    texB = gfx.texture({ w: NEB_TILE * 2, h: NEB_TILE, format: 'rgba8', filter: 'linear', wrap: 'clamp' }); tB = gfx.target({ color: texB });
+    texA = gfx.texture({ w: N.res, h: N.res, format: 'rgba8', filter: 'linear', wrap: 'clamp', mips: true, data: N.fields?.[0] });
+    texB = gfx.texture({ w: NEB_TILE * 2, h: NEB_TILE, format: 'rgba8', filter: 'linear', wrap: 'clamp', data: N.fields?.[1] });
     N.texA = texA; N.texB = texB;
+    if (N.fields) {
+      gfx.genMips(texA);
+      N.fields = null; N.baked = true; N.pipes = [];
+      return;
+    }
+    tA = gfx.target({ color: texA }); tB = gfx.target({ color: texB });
     const mk = (name, fs) => gfx.pipeline({ name, lib: [SL.common, SL.hash, SL.noise, SL.tnoise, NEB_FIELD_SSL], buffers: [], varyings: { uv: 'vec2f' }, uniforms: { p: 'vec4f' }, textures: { tNoise: '2d' },
       colorFormat: 'rgba8', depth: false, depthTest: false, cull: 'none', vs: VS_FULLSCREEN, fs });
     pipeA = mk('nebBakeA', `fn frag(v: VOut) -> FOut { var o: FOut; o.color = nebStructure(vec2f(v.uv.x * 2.0 - 1.0, 1.0 - v.uv.y * 2.0)); return o; }`);

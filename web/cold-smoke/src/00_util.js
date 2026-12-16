@@ -26,8 +26,13 @@ function vnoise1(x, seed = 0) { const i = Math.floor(x), f = x - i; const u = f 
 function vnoise2(x, y, seed = 0) {
   const ix = Math.floor(x), iy = Math.floor(y), fx = x - ix, fy = y - iy;
   const ux = fx * fx * fx * (fx * (fx * 6 - 15) + 10), uy = fy * fy * fy * (fy * (fy * 6 - 15) + 10);
-  const a = hash3(ix, iy, seed), b = hash3(ix + 1, iy, seed), c = hash3(ix, iy + 1, seed), d = hash3(ix + 1, iy + 1, seed);
-  return (lerp(lerp(a, b, ux), lerp(c, d, ux), uy)) * 2 - 1;
+  // The four hash3 corners share one seed hash and two row hashes.
+  const tag = Math.imul(hashU(seed), 0x9e3779b1);
+  const row0 = Math.imul(hashU((iy | 0) + tag), 0x9e3779b1);
+  const row1 = Math.imul(hashU(((iy + 1) | 0) + tag), 0x9e3779b1);
+  const a = hashU((ix | 0) + row0) * U2F, b = hashU(((ix + 1) | 0) + row0) * U2F;
+  const c = hashU((ix | 0) + row1) * U2F, d = hashU(((ix + 1) | 0) + row1) * U2F;
+  return lerp(lerp(a, b, ux), lerp(c, d, ux), uy) * 2 - 1;
 }
 function vnoise3(x, y, z, seed = 0) {
   const ix = Math.floor(x), iy = Math.floor(y), iz = Math.floor(z), fx = x - ix, fy = y - iy, fz = z - iz;

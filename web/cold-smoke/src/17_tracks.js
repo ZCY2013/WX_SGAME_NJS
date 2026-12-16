@@ -11,8 +11,9 @@ const Tracks = (() => {
   const T = { N: 1024, enabled: true, pipes: [], D: 0.045, ski: { hw: 0.057, tail: 0.80, tip: 0.92 } };
   // (a snowboard, Variants 'ride' b (08a_board.js): one track as wide as the board, pressed from the middle of the board, only along the
   // running length between the contact points (nose and tail are kicked up off the snow); the shaders take the
-  // sizes as constants, so a change of ride builds them again)
+  // sizes as constants, so keep a set of pipelines for each ride used on this device)
   const SKI = T.ski, BOARD = { hw: 0.13, tail: 0.58, tip: 0.60 }, board = () => typeof Board !== 'undefined' && Board.on();
+  const ridePipes = new Map();
   let rideNow = null;
   const ssl = () => { const k = T.ski; return TRACK_SSL.replace('const SKI_HW: f32 = 0.057; const SKI_TAIL: f32 = 0.80; const SKI_TIP: f32 = 0.92;', `const SKI_HW: f32 = ${k.hw.toFixed(3)}; const SKI_TAIL: f32 = ${k.tail.toFixed(3)}; const SKI_TIP: f32 = ${k.tip.toFixed(3)};`); };   // D: how deep the skis are riding now (m)
   const MAXI = 1024, FL = 20, REACH = 2.4;           // steps of ski kept to press in again; floats in one; how far from the boot a stamp can reach (m)
@@ -42,6 +43,7 @@ const Tracks = (() => {
   const U = T.U = { on: false, D: 0, pc: [0, 0], tk: [0, -1, 1, -1], tb: z4(), sa0: z4(), sa1: z4(), sa2: z4(), sb0: z4(), sb1: z4(), sb2: z4(), la0: z4(), la1: z4(), lb0: z4(), lb1: z4() };
 
   T.init = function (g) {
+    ridePipes.clear();
     gfx = g; cpu = new Float32Array(MAXI * FL); wpos = new Float32Array(MAXI * 2); dcpu = new Float32Array(MAXD * FL);
     const map = format => gfx.texture({ w: T.N, h: T.N, format, filter: 'linear', wrap: 'repeat', mips: true });
     T.ski = board() ? BOARD : SKI; rideNow = T.ski;
@@ -55,6 +57,12 @@ const Tracks = (() => {
     pipes();
   };
   function pipes() {
+    const cached = ridePipes.get(T.ski);
+    if (cached) {
+      T.pipes = cached;
+      [LN.pipe, LF.pipe, LN.wipe, LF.wipe, pBake, LN.dep, LF.dep, pBakeD] = cached;
+      return;
+    }
     const inst = [{ instanced: true, attrs: [['a0', 'vec4f'], ['a1', 'vec4f'], ['a2', 'vec4f'], ['a3', 'vec4f'], ['a4', 'vec4f']] }], uniforms = { p: 'vec4f', e: 'vec4f', w: 'vec4f', s: 'vec4f' };
     for (const L of [LN, LF]) {
       const colorFormat = L.k ? 'rgba8' : 'rgba16f';
@@ -83,9 +91,11 @@ const Tracks = (() => {
       varyings: { w: 'vec4f' }, uniforms, textures: { tT: '2d' }, vs: TRACK_BAKE_DEP_VS, fs: TRACK_BAKE_FS,
     });
     T.pipes = [LN.pipe, LF.pipe, LN.wipe, LF.wipe, pBake, LN.dep, LF.dep, pBakeD];
+    ridePipes.set(T.ski, T.pipes);
   }
-  // (the ride changed: board or skis. The tracks laid so far are wiped, and the stamps built again for the new width)
+  // Clear old tracks and select stamps for the new width.
   function ride() { const want = board() ? BOARD : SKI; if (want === rideNow || !gfx) return; T.ski = rideNow = want; pipes(); T.reset(); }
+  T.prepareRide = ride;
   T.reset = function () { LN.fresh = LF.fresh = true; LN.sent = LF.sent = 0; count = 0; base = 0; prev[0] = prev[1] = null; fPrev = null; trail.length = 0; Dset = false; skidK = 0; T.deep = 0; dep.length = 0; depN = 0; };
 
   // called every simulation step with the skier's frame, pose and physical state

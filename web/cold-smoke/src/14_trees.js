@@ -306,10 +306,12 @@ const Trees = (() => {
   const meshes = [], grp = [];
   let veil = new Map(), veil2 = new Map();      // trees being taken out of the picture: [how solid (0..1), hidden?] by tree
   let farCPU, farBuf, nFar = 0, cardsOnly = false;
+  let warmTreeColor, warmTreeShadow;
   const CAP0 = () => T.max0 + 6, CAP1 = () => T.max1 + 24, GCAP = 8;
 
   T.init = function (g, pre, grab) {
     gfx = g;
+    warmTreeColor = warmTreeShadow = !!g.threeActive;
     // (the atlas of cards holds a row per kind: where the GPU cannot hold that many rows of full height, the photographs are taken smaller)
     { const mt = (gfx.caps && gfx.caps.maxTex) || 4096; if (T.NV * T.tileH > mt) { T.tileH = Math.floor(mt / T.NV / 8) * 8; T.tileW = T.tileH / 2; } }
     const all = TM.buildAll(pre);
@@ -319,7 +321,7 @@ const Trees = (() => {
       for (let l = 0; l < 2; l++) {
         const m = all[v][l];
         meshes[v].push(l && m === all[v][0] ? meshes[v][0] :
-          { vb: gfx.buffer(m.V, 'vertex'), ib: gfx.buffer(m.I, 'index'), count: m.ni });
+          { vb: gfx.buffer(m.V, 'vertex'), ib: gfx.buffer(gfx.gl && m.nv <= 65535 ? new Uint16Array(m.I) : m.I, 'index'), count: m.ni });
         const cap = l ? CAP1() : CAP0(), cpu = new Float32Array(cap * 16), gcpu = new Float32Array(GCAP * 16);
         grp[v].push({ cap, cpu, buf: gfx.buffer(cpu, 'vertex', true), n: 0, solid: 0, gcpu, gbuf: gfx.buffer(gcpu, 'vertex', true), gn: 0 });
         T.stats.tris += m.ni / 3;
@@ -597,7 +599,15 @@ const Trees = (() => {
     if (chunks.size > 2400) { let k = 0; for (const q of chunks.keys()) { chunks.delete(q); if (++k >= 600) break; } }
     return c;
   }
-  T.reset = () => { chunks.clear(); veil.clear(); shake.clear(); shed.clear(); dumped.clear(); nDust = 0; shedT = 2.5; rnd = RNG(7717); r0c = r1c = 0; grKey = NaN; };
+  T.trimCache = function (pos) {
+    const reach = T.far + CS;
+    for (const key of chunks.keys()) {
+      const x = (Math.floor(key / 2097152) - 4096 + 0.5) * CS - pos[0];
+      const z = (key % 2097152 - 1048576 + 0.5) * CS - pos[2];
+      if (x * x + z * z > reach * reach) chunks.delete(key);
+    }
+  };
+  T.reset = () => { chunks.clear(); veil.clear(); shake.clear(); shed.clear(); dumped.clear(); snowBursts.length = 0; nDust = 0; shedT = 2.5; rnd = RNG(7717); r0c = r1c = 0; grKey = NaN; };
   T.extra = [];        // test hook: [x, z, h, rot, kind] trees drawn in addition to the course's own
   T.lod = n => { cardsOnly = !n; };        // test hook: 0 = every tree a card, 1 = as it should be
   T.shedSoon = (x, z) => { shedT = 0; shedAt = x === undefined ? null : [x, z]; };       // test hook: a bough somewhere in view (or of the tree at x, z) lets go at the next step
@@ -678,6 +688,16 @@ const Trees = (() => {
   // how long something with the fall speed vs (and the time constant ts with which the air reaches it) takes to drop d metres (snowFly)
   const dropT = (d, vs) => { const ts = Math.max(vs / 9.81, 0.03); let t = Math.sqrt(2 * d / 9.81); for (let i = 0; i < 6; i++) { const e = Math.exp(-t / ts), y = vs * (t - ts * (1 - e)) - d, dy = vs * (1 - e); t = Math.max(0.01, t - y / Math.max(dy, 0.2)); } return t; };
   const vsOf = f => 0.28 + 6.9 * Math.pow(1 - f, 2.6);
+  // A falling load reaches successive branches and the ground at known times.
+  // Prepare future bursts on spare frames, earliest first, retaining their
+  // simulation timestamps so every particle is ready for its first visible frame.
+  const snowBursts = [];
+  function scheduleBurst(time, emit) {
+    if (time <= App.t) { emit(); return; }
+    let i = snowBursts.length;
+    while (i > 0 && snowBursts[i - 1].time > time) i--;
+    snowBursts.splice(i, 0, { time, emit });
+  }
   T.bombs = 0;
   function bomb(c, o, b, power) {
     if (typeof Spray === 'undefined' || !Spray.puff || typeof App === 'undefined') return;
@@ -699,7 +719,11 @@ const Trees = (() => {
     }
     _bh.sort((a, b) => b - a);
     const tiers = []; for (const y of _bh) if (y < py - 0.8 && y > gnd + 0.5 && (!tiers.length || tiers[tiers.length - 1] - y > 0.9) && tiers.length < 3) tiers.push(y);
-    const emit = (kind, tt, p, v, rate) => { if (Spray.onEmit && Spray.onEmit.length) { const e = { kind, t: tt, p, v, spread: 1.2, rate, powder: 1, r: [-oz, ox], f: [ox, oz] }; for (const f of Spray.onEmit) f(e); } };
+    const emit = (kind, tt, p, v, rate) => {
+      if (!Spray.onEmit?.length) return;
+      const e = { kind, t: tt, p, v, spread: 1.2, rate, powder: 1, r: [-oz, ox], f: [ox, oz] };
+      scheduleBurst(tt, () => { for (const f of Spray.onEmit) f(e); });
+    };
     // 1. the lump: it leaves the tip of the bough over a third of a second (the bough's own snow sinks away in the same time), the solid
     // core first and the loose rim after it, falling at once and drawn out into a column by the ones that the air holds back more
     const fc = 0.12, vc = vsOf(fc), tG = dropT(py - gnd, vc), nB = Math.round(34 * k * load + 6);
@@ -709,7 +733,8 @@ const Trees = (() => {
       Spray.puff(t + lag, px + Math.cos(a) * w, py - 0.1 * rnd(), pz + Math.sin(a) * w, ox * out + (rnd() - 0.5) * 0.3, -0.3 - 0.6 * rnd(), oz * out + (rnd() - 0.5) * 0.3,
         f, lerp(0.10, 0.20, rnd()) * s * big * (0.6 + 0.5 * load), lerp(8.5, 4.5, f / 0.52), 1.3, life / lerp(0.8, 3.3, f), 0.5);
     }
-    if (typeof Grains !== 'undefined' && Grains.clumps) Grains.clumps(t + 0.08, [px, py, pz], [ox * 0.5, -0.5, oz * 0.5], Math.round(10 * k * load + 2), 0.07 * s, { from: 'tree' });
+    if (typeof Grains !== 'undefined' && Grains.clumps) scheduleBurst(t + 0.08, () =>
+      Grains.clumps(t + 0.08, [px, py, pz], [ox * 0.5, -0.5, oz * 0.5], Math.round(10 * k * load + 2), 0.07 * s, { from: 'tree' }));
     emit('sift', t, [px, py, pz], [ox * 0.5, -1, oz * 0.5], 1.2 * k);
     // 2. every tier it comes down on: a burst out sideways and up a little (what the bough catches and flicks off), grains, and clumps that go on
     const burst = (y, tb, n, spd, dens, f0) => {
@@ -869,6 +894,9 @@ const Trees = (() => {
     a.sort((p, q) => p[2] - q[2]); ring = new Int16Array(a.length * 2); a.forEach((e, i) => { ring[i * 2] = e[0]; ring[i * 2 + 1] = e[1]; }); ring.far = T.far;
   }
   T.update = function (cam, origin, aspect, player, dt) {
+    if (snowBursts.length) {
+      do { snowBursts.shift().emit(); } while (snowBursts.length && snowBursts[0].time <= App.t);
+    }
     for (let v = 0; v < T.NV; v++) for (let l = 0; l < 2; l++) { const g = grp[v][l]; g.n = 0; g.solid = 0; g.gn = 0; }
     const st = T.stats; nFar = 0; candN = 0; st.near = st.far = st.fading = st.out = st.l0 = st.l1 = st.drawn = st.shadow = 0;
     if (!T.enabled) return;
@@ -908,12 +936,16 @@ const Trees = (() => {
     // (where a jump has its flags, the two saplings that used to mark it are not drawn)
     if (typeof Gates === 'undefined' || !Gates.enabled) Course.markers(-pz - 40, -pz + R, (x, z, h, rot) => also(x, z, h, rot, 4, 0.37));
     const ccx = Math.floor(px / CS), ccz = Math.floor(pz / CS), crad = CS * 0.71;
+    const nearLimit2 = (RM + crad) ** 2, farLimit2 = (R + crad) ** 2;
+    const nearRing2 = ((RM + 3 * CS) / CS) ** 2;
     for (pass = 0; pass < 2; pass++) {
       for (let i = 0; i < ring.length; i += 2) {
-        const cx = ccx + ring[i], cz = ccz + ring[i + 1], mx = (cx + 0.5) * CS - px, mz = (cz + 0.5) * CS - pz, md = Math.hypot(mx, mz);
-        if (pass === 0) { if (md > RM + crad) { if (Math.hypot(ring[i], ring[i + 1]) * CS > RM + 3 * CS) break; continue; } }
+        if (pass === 1 && nFar === T.maxFar) break;
+        const dx = ring[i], dz = ring[i + 1], cx = ccx + dx, cz = ccz + dz;
+        const mx = (cx + 0.5) * CS - px, mz = (cz + 0.5) * CS - pz, md2 = mx * mx + mz * mz;
+        if (pass === 0) { if (md2 > nearLimit2) { if (dx * dx + dz * dz > nearRing2) break; continue; } }
         else {
-          if (md > R + crad) continue;
+          if (md2 > farLimit2) continue;
           const al = mx * fx + mz * fz; if (al < -mrg - crad || Math.abs(mx * fz - mz * fx) > Math.max(al, 0) * thx + mrg + crad) continue;
         }
         const c = chunk(cx, cz);
@@ -966,10 +998,14 @@ const Trees = (() => {
         for (let solid = 1; solid >= 0; solid--) for (let n = 0; n < ns; n++) {
           const vis = selF[n * 3 + 2]; if ((vis >= 0.999) !== !!solid) continue;
           const i = selI[n], c = candA[i], o = candO[i], v = c[o + 6], f0 = selF[n * 3], f1 = selF[n * 3 + 1];
+          // Compact trees use the same mesh on both sides of the LOD fade.
+          // A solid tree can draw the union of the two complementary grain masks once.
+          const sharedMesh = solid && f0 > 0 && f0 < 0.999 && f0 <= f1 && meshes[v][0] === meshes[v][1] &&
+            grp[v][0].n < grp[v][0].cap && grp[v][1].n < grp[v][1].cap;
           for (let l = 0; l < 2; l++) {
-            if (l ? f0 >= 1 : f0 <= 0) continue;
+            if (l ? (f0 >= 1 || sharedMesh) : f0 <= 0) continue;
             const g = grp[v][l]; if (g.n >= g.cap) continue;
-            const lo = l ? f0 : 0, hi = l ? f1 : f0;
+            const lo = l ? f0 : 0, hi = l || sharedMesh ? f1 : f0;
             put(g.cpu, g.n++, c, o, lo, hi, 1); if (solid) g.solid++;
             if (!solid && vis > 0.004 && g.gn < GCAP) put(g.gcpu, g.gn++, c, o, lo, hi, vis);
             if (l) st.l1++; else st.l0++;
@@ -997,9 +1033,19 @@ const Trees = (() => {
     return _kU;
   };
   const gust = () => { const G = Render.G, o = Render.origin, wx = G[GOFF.wind], wz = G[GOFF.wind + 2], wl = Math.max(Math.hypot(wx, wz), 0.05); return [((o[0] * wx + o[2] * wz) / wl * 0.045) % TAU, 0, 0, 0]; };
+  // Some drivers specialize the instanced tree programs on their first draw. Use an
+  // unused, zero-scale instance on the title frame in the actual color and depth passes.
+  function warmTree(pipeline, u, tex) {
+    const m = meshes[0][1], group = grp[0][1];
+    if (group.cpu[3] === 0) gfx.draw(pipeline, { u, tex, vb: [m.vb, group.buf], ib: m.ib, count: 3, instances: 1 });
+  }
   T.draw = function (R) {
     if (!T.enabled || !baked) return;
     const tex = { tDetail: Tex.detail, tShadow: R.shadowTex, tSky: Sky.lut }, gp = gust()[0], kU = bodyU();
+    if (warmTreeColor) {
+      warmTree(pipe, { p: [gp, HWV[0], 0, vary() ? 1 : 0], k: kU }, tex);
+      warmTreeColor = false;
+    }
     for (let l = 0; l < 2; l++) for (let v = 0; v < T.NV; v++) { const g = grp[v][l], m = meshes[v][l]; if (g.solid) gfx.draw(pipe, { u: { p: [gp, HWV[v], v, vary() ? 1 : 0], k: kU }, tex, vb: [m.vb, g.buf], ib: m.ib, count: m.count, instances: g.solid }); }
     if (!R.landscape) T.drawFar(R);
   };
@@ -1020,10 +1066,29 @@ const Trees = (() => {
   T.drawShadow = function () {
     if (!T.enabled || !baked) return;
     const u = { p: gust(), k: bodyU() };
+    if (warmTreeShadow) {
+      warmTree(pipeShadow, u);
+      warmTreeShadow = false;
+    }
     // (every tree throws the shadow of its coarse mesh, the nearest ones too: the sun's map cannot tell the two apart, and a tree's shadow
     // then stays as it is while the tree itself changes level)
     for (let l = 0; l < 2; l++) for (let v = 0; v < T.NV; v++) { const g = grp[v][l], m = meshes[v][1]; if (g.n) gfx.draw(pipeShadow, { u, vb: [m.vb, g.buf], ib: m.ib, count: m.count, instances: g.n }); }
-    if (nFar) gfx.draw(pipeCardShadow, { u: { p: [0, 0, 0, 0] }, tex: { tA: atlasA }, vb: [farBuf], count: 2 * NSEG + 2, instances: nFar });
+    // The cards are appended in roughly increasing distance. Keep the prefix through the
+    // last card whose bent strip can intersect the sun's orthographic map.
+    const m = Render.shadowVP;
+    let casters = nFar;
+    while (m && casters > 0) {
+      const i = (casters - 1) * 12, scale = farCPU[i + 3];
+      const x = farCPU[i], y = farCPU[i + 1] + (V0 + V1) * 0.5 * scale, z = farCPU[i + 2];
+      const width = farCPU[i + 10] * scale, halfY = (V1 - V0) * 0.5 * scale;
+      const halfX = width + Math.abs(farCPU[i + 8]) * 10 * scale;
+      const halfZ = width + Math.abs(farCPU[i + 9]) * 10 * scale;
+      const sx = m[0] * x + m[4] * y + m[8] * z + m[12], sy = m[1] * x + m[5] * y + m[9] * z + m[13];
+      if (Math.abs(sx) <= 1.001 + Math.abs(m[0]) * halfX + Math.abs(m[4]) * halfY + Math.abs(m[8]) * halfZ &&
+          Math.abs(sy) <= 1.001 + Math.abs(m[1]) * halfX + Math.abs(m[5]) * halfY + Math.abs(m[9]) * halfZ) break;
+      casters--;
+    }
+    if (casters) gfx.draw(pipeCardShadow, { u: { p: [0, 0, 0, 0] }, tex: { tA: atlasA }, vb: [farBuf], count: 2 * NSEG + 2, instances: casters });
   };
   T.isBaked = () => baked;
   return T;
@@ -1053,20 +1118,27 @@ fn treeVertex(pos: vec3f, nrm: vec3f, mat: vec4f, tx: vec4f, i0: vec4f, i1: vec4
   let shk: f32 = i3.y;
   let q: f32 = saturate(pos.y * 0.1);
   // boughs ride up and down on their own time, the long ones most; one that has been brushed shudders; hanging branchlets swing
-  p.y = p.y + lev * lev * (0.010 * amp * sin(tm * 2.3 + mat.w * 1.7 + ph) + 0.020 * shk * sin(tm * 21.0 + mat.w * 2.3));
-  p = p + nrm * (curt * tx.z * (0.03 * amp * sin(tm * 3.1 + tx.x * 5.0 + ph) + 0.03 * shk * sin(tm * 23.0 + tx.x * 9.0)));
+  var sway: f32 = 0.010 * amp * sin(tm * 2.3 + mat.w * 1.7 + ph);
+  if (shk > 0.0) { sway += 0.020 * shk * sin(tm * 21.0 + mat.w * 2.3); }
+  p.y = p.y + lev * lev * sway;
+  if (curt * tx.z != 0.0) {
+    var swing: f32 = 0.03 * amp * sin(tm * 3.1 + tx.x * 5.0 + ph);
+    if (shk > 0.0) { swing += 0.03 * shk * sin(tm * 23.0 + tx.x * 9.0); }
+    p = p + nrm * (curt * tx.z * swing);
+  }
   let lp: vec3f = p * sc;
   // the stem bends from the foot, nodding with the gusts and circling a little; and it never grew quite straight
-  let bend: vec2f = (wd * (0.55 + 0.45 * sin(tm * 1.13 + ph)) + vec2f(-wd.y, wd.x) * (0.5 * sin(tm * 1.71 + ph * 1.3))) * (0.075 * amp)
-                  + vec2f(sin(tm * 17.0 + ph), cos(tm * 15.0 + ph)) * (0.03 * shk) + i2.xy * 10.0;
+  var bend: vec2f = (wd * (0.55 + 0.45 * sin(tm * 1.13 + ph)) + vec2f(-wd.y, wd.x) * (0.5 * sin(tm * 1.71 + ph * 1.3))) * (0.075 * amp);
+  if (shk > 0.0) { bend += vec2f(sin(tm * 17.0 + ph), cos(tm * 15.0 + ph)) * (0.03 * shk); }
+  bend += i2.xy * 10.0;
   let off: vec2f = bend * (q * q * sc);
   t.wp = i0.xyz + vec3f(lp.x * i1.x + lp.z * i1.y + off.x, lp.y, lp.z * i1.x - lp.x * i1.y + off.y);
   // the skier pushing through (version b of 'tpass'): the boughs give way round the body, from the skis to above the head, and are dragged
   // along the way it goes (a jacket drags needles with it). The body is taken as a short capsule laid back along the way it came over the
   // last fifth of a second, so a bough just gone past is still held over and swings back after it, not at once. The stem never moves;
   // a bough gives the more the further out along it the point is.
-  if (kb.z > 0.5) {
-    let rel: vec3f = t.wp - U.player.xyz;
+  let rel: vec3f = t.wp - U.player.xyz;
+  if (kb.z > 0.5 && abs(rel.x) < abs(kb.x) * 0.2 + 0.91 && abs(rel.z) < abs(kb.y) * 0.2 + 0.91 && rel.y > -0.91 && rel.y < 2.76) {
     let dyv: f32 = rel.y - clamp(rel.y, 0.0, 1.85);
     let back: vec2f = -kb.xy * 0.2; let bl2: f32 = max(dot(back, back), 1e-4);
     let tb: f32 = clamp(dot(rel.xz, back) / bl2, 0.0, 1.0);

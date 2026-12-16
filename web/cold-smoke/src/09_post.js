@@ -128,7 +128,7 @@ fn frag(v: VOut) -> FOut { var o: FOut;
     // and turned toward that line, until it is rd.z picture heights long at the very corner. Nothing in the middle of the frame, nothing on
     // the skier.
     pMB = gfx.pipeline({
-      name: 'motionBlur', lib: [SL.common, SL.depth, SL.tonemap], buffers: [], varyings: { uv: 'vec2f' }, uniforms: { p: 'vec4f', d0: 'vec4f', d1: 'vec4f', rd: 'vec4f', k0: 'vec4f', k1: 'vec4f', k2: 'vec4f', k3: 'vec4f', k4: 'vec4f', k5: 'vec4f', k6: 'vec4f', k7: 'vec4f', o0: 'vec4f', o1: 'vec4f', o2: 'vec4f', o3: 'vec4f', o4: 'vec4f', o5: 'vec4f', m0: 'vec4f', m1: 'vec4f', m2: 'vec4f', m3: 'vec4f', m4: 'vec4f', m5: 'vec4f' }, textures: { tA: '2d', tDepth: 'depth' },
+      name: 'motionBlur', lib: [SL.common, SL.depth, SL.tonemap], buffers: [], varyings: { uv: 'vec2f' }, uniforms: { maskUV: 'vec4f', p: 'vec4f', d0: 'vec4f', d1: 'vec4f', rd: 'vec4f', k0: 'vec4f', k1: 'vec4f', k2: 'vec4f', k3: 'vec4f', k4: 'vec4f', k5: 'vec4f', k6: 'vec4f', k7: 'vec4f', o0: 'vec4f', o1: 'vec4f', o2: 'vec4f', o3: 'vec4f', o4: 'vec4f', o5: 'vec4f', m0: 'vec4f', m1: 'vec4f', m2: 'vec4f', m3: 'vec4f', m4: 'vec4f', m5: 'vec4f' }, textures: { tA: '2d', tDepth: 'depth' },
       depth: false, depthTest: false, cull: 'none', vs: VS_FULLSCREEN, fs: `
 fn relAt(uv: vec2f, z: f32) -> vec3f {
   return screenRay(vec2f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0)) * z;
@@ -145,7 +145,11 @@ fn limb(wp: vec3f, a: vec4f, b: vec4f) -> f32 { if (a.w <= 0.0) { return 1.0; } 
 fn onO(wp: vec3f, c: vec4f) -> f32 { if (c.w <= 0.0) { return 0.0; } return 1.0 - smoothstep(1.35 * c.w, 2.0 * c.w, length((wp - c.xyz) * vec3f(1.0, 0.8, 1.0))); }
 fn othersMove(wp: vec3f) -> vec3f { return M.m0.xyz * onO(wp, M.o0) + M.m1.xyz * onO(wp, M.o1) + M.m2.xyz * onO(wp, M.o2) + M.m3.xyz * onO(wp, M.o3) + M.m4.xyz * onO(wp, M.o4) + M.m5.xyz * onO(wp, M.o5); }
 fn offOthers(wp: vec3f) -> f32 { return (1.0 - onO(wp, M.o0)) * (1.0 - onO(wp, M.o1)) * (1.0 - onO(wp, M.o2)) * (1.0 - onO(wp, M.o3)) * (1.0 - onO(wp, M.o4)) * (1.0 - onO(wp, M.o5)); }
-fn kit(wp: vec3f, k0: vec4f, k1: vec4f, k2: vec4f, k3: vec4f, k4: vec4f, k5: vec4f, k6: vec4f, k7: vec4f) -> f32 { return limb(wp, k0, k1) * limb(wp, k2, k3) * limb(wp, k4, k5) * limb(wp, k6, k7); }
+fn kit(wp: vec3f, k0: vec4f, k1: vec4f, k2: vec4f, k3: vec4f, k4: vec4f, k5: vec4f, k6: vec4f, k7: vec4f) -> f32 {
+  let gap: vec3f = abs(wp - k0.xyz);
+  if (max(gap.x, max(gap.y, gap.z)) > k1.w) { return 1.0; }
+  return limb(wp, k0, k1) * limb(wp, k2, k3) * limb(wp, k4, k5) * limb(wp, k6, k7);
+}
 // a tap held to cap (exposed luminance) and greyed above it, by k (0: as it is)
 fn tame(s: vec3f, ex: f32, k: f32, cap: f32) -> vec3f {
   let le: f32 = luma(s) * ex; if (le <= cap || k <= 0.0) { return s; }
@@ -156,7 +160,7 @@ fn frag(v: VOut) -> FOut { var o: FOut;
   let c0: vec3f = texLod(tA, v.uv, 0.0).rgb;
   let z: f32 = linDepth(texFetchD(tDepth, vec2i(v.clip.xy), 0));
   let wp: vec3f = U.camPos.xyz + relAt(v.uv, z);
-  let pc: vec4f = U.prevViewProj * vec4f(wp - othersMove(wp), 1.0);
+  let pc: vec4f = U.prevViewProj * vec4f(${P.singlePlayer ? 'wp' : 'wp - othersMove(wp)'}, 1.0);
   let sc: vec3f = U.player.xyz + vec3f(0.0, 0.85, 0.0);
   let keep: f32 = smoothstep(1.05, 1.6, length(wp - sc)) * rider(wp, M.d0) * rider(wp, M.d1) * kit(wp, M.k0, M.k1, M.k2, M.k3, M.k4, M.k5, M.k6, M.k7);
   var vel: vec2f = (v.uv - vec2f(pc.x / pc.w * 0.5 + 0.5, 0.5 - pc.y / pc.w * 0.5)) * M.p.x;
@@ -186,9 +190,12 @@ fn frag(v: VOut) -> FOut { var o: FOut;
   for (var i: i32 = 0; i < nt; i++) {
     let q: vec2f = clamp(v.uv + vel * ((f32(i) + n) / nf - 0.5), vec2f(0.0), vec2f(1.0));
     // what rides with the lens (the skier) leaves no streak on the ground behind it
-    let zq: f32 = linDepth(texFetchD(tDepth, vec2i(q * U.res.xy), 0));
-    let wq: vec3f = U.camPos.xyz + relAt(q, zq);
-    let w: f32 = smoothstep(1.05, 1.6, length(wq - sc)) * mix(offOthers(wq), 1.0, 1.0 - offOthers(wp)) * rider(wq, M.d0) * rider(wq, M.d1) * kit(wq, M.k0, M.k1, M.k2, M.k3, M.k4, M.k5, M.k6, M.k7);
+    var w: f32 = 1.0;
+    ${P.singlePlayer ? 'if (q.x >= M.maskUV.x && q.y >= M.maskUV.y && q.x <= M.maskUV.z && q.y <= M.maskUV.w) {' : ''}
+      let zq: f32 = linDepth(texFetchD(tDepth, vec2i(q * U.res.xy), 0));
+      let wq: vec3f = U.camPos.xyz + relAt(q, zq);
+      w = smoothstep(1.05, 1.6, length(wq - sc)) ${P.singlePlayer ? '' : '* mix(offOthers(wq), 1.0, 1.0 - offOthers(wp))'} * rider(wq, M.d0) * rider(wq, M.d1) * kit(wq, M.k0, M.k1, M.k2, M.k3, M.k4, M.k5, M.k6, M.k7);
+    ${P.singlePlayer ? '}' : ''}
     // a glint is a point of ice 20 to 50 times the snow: averaged in as it is, one of them still burns a white (or prism-coloured) dash
     // through every pixel of its path, like rain on the glass. Once the streak is a few pixels long (kk) a tap is held to a little over the
     // level of sunlit snow (cap) and loses its prism colour: the sparkle trails off as a faint soft streak. A still frame is not touched
@@ -214,11 +221,53 @@ fn frag(v: VOut) -> FOut { var o: FOut;
   // draws the streaked scene into the pass that is open. `dt`: the time the last frame took
   P.motionBlur = function (sceneTex, depthTex, dt) {
     for (let i = 0; i < 6; i++) { const q = P.others[i]; if (q) { O[i][0] = q.c[0]; O[i][1] = q.c[1]; O[i][2] = q.c[2]; O[i][3] = q.r; Mv[i][0] = q.m[0]; Mv[i][1] = q.m[1]; Mv[i][2] = q.m[2]; } else O[i][3] = 0; }
-    const sg = typeof Skier !== 'undefined' && Skier.world && Skier.world.seg, K = [];
-    for (let i = 0; i < 4; i++) { const q = sg && sg[i]; if (q) { K.push([q[0][0], q[0][1], q[0][2], i < 2 ? 0.13 : 0.06], [q[1][0], q[1][1], q[1][2], 0]); } else K.push([0, 0, 0, 0], [0, 0, 0, 0]); }
-    gfx.draw(pMB, { u: { p: [P.shutter / Math.max(dt, 1e-4), P.blurMax, P.blurFar, typeof Variants === 'undefined' || Variants.val.mbtap !== 'a' ? 1 : 0], d0: P.riders[0], d1: P.riders[1], rd: [P.radC[0], P.radC[1], P.radial, P.radIn], k0: K[0], k1: K[1], k2: K[2], k3: K[3], k4: K[4], k5: K[5], k6: K[6], k7: K[7], o0: O[0], o1: O[1], o2: O[2], o3: O[3], o4: O[4], o5: O[5], m0: Mv[0], m1: Mv[1], m2: Mv[2], m3: Mv[3], m4: Mv[4], m5: Mv[5] }, tex: { tA: sceneTex, tDepth: depthTex }, count: 3 });
+    const sg = typeof Skier !== 'undefined' && Skier.world && Skier.world.seg;
+    let extent = 0;
+    for (let i = 0; i < 4; i++) {
+      const q = sg && sg[i], a = K[2 * i], b = K[2 * i + 1];
+      if (!q) { a.fill(0); b.fill(0); continue; }
+      a[3] = i < 2 ? 0.13 : 0.06;
+      for (let axis = 0; axis < 3; axis++) {
+        a[axis] = q[0][axis]; b[axis] = q[1][axis];
+        extent = Math.max(extent, Math.abs(a[axis] - K[0][axis]), Math.abs(b[axis] - K[0][axis]));
+      }
+    }
+    // Endpoints need only xyz. Pack the bounding cube in k1.w, including the full soft edge of every limb.
+    K[1][3] = extent + 0.27;
+    if (P.singlePlayer) {
+      maskUV.set([1, 1, 0, 0]);
+      const G = Render.G, p = GOFF.player;
+      includeMaskSphere(G[p], G[p + 1] + 0.85, G[p + 2], 1.6);
+      for (const d of P.riders) if (d[3] > 0) includeMaskSphere(d[0], d[1], d[2], 2.5 * d[3]);
+      for (let i = 0; i < 8; i += 2) {
+        const a = K[i], b = K[i + 1]; if (!a[3]) continue;
+        const radius = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]) * 0.5 + 2 * a[3];
+        includeMaskSphere((a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, (a[2] + b[2]) * 0.5, radius);
+      }
+    }
+    gfx.draw(pMB, { u: { maskUV, p: [P.shutter / Math.max(dt, 1e-4), P.blurMax, P.blurFar, typeof Variants === 'undefined' || Variants.val.mbtap !== 'a' ? 1 : 0], d0: P.riders[0], d1: P.riders[1], rd: [P.radC[0], P.radC[1], P.radial, P.radIn], k0: K[0], k1: K[1], k2: K[2], k3: K[3], k4: K[4], k5: K[5], k6: K[6], k7: K[7], o0: O[0], o1: O[1], o2: O[2], o3: O[3], o4: O[4], o5: O[5], m0: Mv[0], m1: Mv[1], m2: Mv[2], m3: Mv[3], m4: Mv[4], m5: Mv[5] }, tex: { tA: sceneTex, tDepth: depthTex }, count: 3 });
   };
   // (一起滑, 99b_net.js: up to six other skiers, each { c: middle of the body in render space, r: size, m: metres moved since the last frame drawn })
+  const K = Array.from({ length: 8 }, () => new Float32Array(4));
+  const maskUV = new Float32Array(4);
+  // Enclose each protected volume on screen. A sample outside the union has weight one
+  // at every depth, so it only needs its original colour tap. Keep intersecting near-plane volumes unrestricted.
+  function includeMaskSphere(x, y, z, radius) {
+    const G = Render.G, p = GOFF.camPos, f = GOFF.camFwd, r = GOFF.camRight, u = GOFF.camUp;
+    x -= G[p]; y -= G[p + 1]; z -= G[p + 2]; radius += 0.01;
+    const along = i => x * G[i] + y * G[i + 1] + z * G[i + 2];
+    const depth = along(f);
+    if (depth + radius <= 0) return;
+    if (depth <= radius + 0.01) { maskUV.set([0, 0, 1, 1]); return; }
+    const tx = G[r + 3] * G[u + 3], ty = G[r + 3];
+    const sx = along(r) / depth, sy = along(u) / depth;
+    const k = radius / (depth - radius);
+    const dx = (1 + Math.abs(sx)) * k, dy = (1 + Math.abs(sy)) * k;
+    maskUV[0] = Math.min(maskUV[0], 0.5 + (sx - dx) * 0.5 / tx - 1 / Render.W);
+    maskUV[1] = Math.min(maskUV[1], 0.5 - (sy + dy) * 0.5 / ty - 1 / Render.H);
+    maskUV[2] = Math.max(maskUV[2], 0.5 + (sx + dx) * 0.5 / tx + 1 / Render.W);
+    maskUV[3] = Math.max(maskUV[3], 0.5 - (sy - dy) * 0.5 / ty + 1 / Render.H);
+  }
   P.others = []; const O = [], Mv = []; for (let i = 0; i < 6; i++) { O.push([0, 0, 0, 0]); Mv.push([0, 0, 0, 0]); }
   P.run = function (sceneTex, depthTex) {
     const m = P.mips;

@@ -1,3 +1,6 @@
+import { createMountainRenderer } from './mountain-renderer';
+import { trailLayout, drawTrailMenu, drawTrailSpeed, drawTrailKey, drawBoardStart } from './trail-ui';
+import { readSkyFields } from './sky-fields';
 // Browser-shaped values are local to this instance. Only the package entry is
 // shared with the lobby. All drawing and input come from native game canvases.
 GameGlobal.ski = { createSession };
@@ -40,6 +43,9 @@ function createSkiSound() {
   };
 }
 async function createSession({ ctx, progress, cancelled, downloadSubpackage, surface }) {
+  if (surface?.graphics && wx.getStorageSync('ski:renderer') !== 'legacy') {
+    surface.createMountainRenderer = (...args) => createMountainRenderer(surface, ...args);
+  }
   // Scene dimensions are independent of the physical display used for text.
   const canvas = surface ? { width: 1, height: 1, getContext: () => surface.gl } : wx.createCanvas();
   if (!canvas.addEventListener) canvas.addEventListener = () => {};
@@ -82,6 +88,9 @@ async function createSession({ ctx, progress, cancelled, downloadSubpackage, sur
   /*__ENGINE__*/
 
   Variants.val.par = Variants.val.bcache = 'a';
+  // Build the wildlife and first-person meshes under the loading screen. A player
+  // can leave the title immediately, before the browser's deferred boot would run.
+  Variants.val.bootlz = 'a';
   // Keep the original animated snow, wildlife, lighting and photographic post passes.
   Object.assign(Quality.LEVELS[2], { blur: true, grain: 1, dust: 1, glitter: 1, wind: 1 });
   TreeModel.compact = true;
@@ -89,25 +98,139 @@ async function createSession({ ctx, progress, cancelled, downloadSubpackage, sur
   Tracks.N = 512;
   PATCH.sub = 12;
   Terrain.ringBlock = 8;
-  Render.landscapeScale = 0.78;
+  Render.landscapeScale = 1;
+  Post.singlePlayer = true;
   const yieldFrame = () => new Promise(resolve => setTimeout(resolve, 0));
   Terrain.yieldFill = async () => {
     if (cancelled()) throw Error('已取消');
     await yieldFrame();
   };
 
+  let terrainThread, terrainReply, terrainBusy = false, recovering = false, sentAt = 0;
+  let lastCameraX = NaN, lastCameraZ = NaN;
+  function stopTerrainThread() {
+    const old = terrainThread;
+    terrainThread = terrainReply = null;
+    terrainBusy = recovering = false;
+    lastCameraX = lastCameraZ = NaN;
+    try { old?.terminate(); } catch { /* The host may already have reclaimed it. */ }
+  }
+  function postTerrain(msg) {
+    sentAt = Date.now(); terrainBusy = true; terrainThread.postMessage(msg);
+  }
+  function startTerrainThread() {
+    const started = Date.now();
+    const thread = terrainThread = wx.createWorker('workers/ski-terrain.js');
+    const created = Date.now();
+    thread.onMessage(msg => {
+      if (thread !== terrainThread) return;
+      if (msg.type === 'failed') { stopTerrainThread(); return; }
+      terrainBusy = false;
+      if (msg.type === 'frame' && !recovering) {
+        if (msg.uploads.some(u => u.buffer?.byteLength !== u.w * u.h * (u.field === 'hTex' ? 4 : 8))) {
+          stopTerrainThread(); return;
+        }
+        terrainReply = msg;
+      }
+    });
+    thread.onProcessKilled?.(() => { if (thread === terrainThread) stopTerrainThread(); });
+    Terrain.flushStrips();
+    const levels = Terrain.levels;
+    postTerrain({ type: 'init', seed: Course.seed, variants: { ...Variants.val }, az: Sky.az, gates: Gates.enabled,
+      cx: levels.map(l => l.cx), cz: levels.map(l => l.cz), heights: levels.map(l => l.H.slice().buffer) });
+    const sent = Date.now();
+    if (sent - started >= 50) console.info('[ski:worker] ' + JSON.stringify({
+      mountain: Course.mountainName(), createMs: created - started, snapshotMs: sent - created,
+    }));
+  }
+  function prepareTerrainThread() {
+    if (terrainThread || !wx.createWorker) return;
+    try { startTerrainThread(); } catch { stopTerrainThread(); }
+  }
+  function applyTerrainFrame(msg) {
+    const levels = Terrain.levels;
+    for (const {level, field, x, y, w, h, buffer} of msg.uploads) {
+      const L = levels[level], data = field === 'hTex' ? new Float32Array(buffer) : new Uint16Array(buffer);
+      App.gfx.updateTexture(L[field], x, y, w, h, data);
+      if (field !== 'hTex') continue;
+      if (w === Terrain.N || h === 1) L.H.set(data, y * Terrain.N + x);
+      else for (let row = 0; row < h; row++) {
+        const dest = (y + row) * Terrain.N + x, src = row * w;
+        for (let col = 0; col < w; col++) L.H[dest + col] = data[src + col];
+      }
+    }
+    for (const L of levels) { L.cx = msg.cx[L.l]; L.cz = msg.cz[L.l]; }
+  }
+  const updateTerrain = Terrain.update;
+  let terrainMs = 0, terrainGap = 0, terrainUploads = 0;
+  Terrain.update = function (x, z, force) {
+    const start = Date.now();
+    terrainUploads = terrainReply?.uploads.length || 0;
+    terrainGap = 0;
+    const generated = streamTerrain(x, z, force);
+    terrainMs = Date.now() - start;
+    return generated;
+  };
+  function streamTerrain(x, z, force) {
+    if (terrainThread && (force || Terrain.rebuilding())) stopTerrainThread();
+    if (!terrainThread) return updateTerrain(x, z, force);
+    const cameraStep = Math.max(Math.abs(x - lastCameraX), Math.abs(z - lastCameraZ));
+    lastCameraX = x; lastCameraZ = z;
+    if (terrainReply) { applyTerrainFrame(terrainReply); terrainReply = null; }
+    const L = Terrain.levels[0], tx = Math.floor(x / (2 * L.cell)) * 2;
+    const tz = Math.floor((z / L.cell - Terrain.BIAS) / 2) * 2;
+    const distance = Math.max(Math.abs(tx - L.cx), Math.abs(tz - L.cz));
+    terrainGap = distance * L.cell;
+    const cut = cameraStep > 20;
+    if (distance >= Terrain.N / 4 || (cut && distance > 40)) recovering = true;
+    if (recovering) {
+      // A stalled worker can lag dozens of metres behind the skier. Recover
+      // while there is still half the fine grid in reserve, four cells at a
+      // time. A camera cut still requires a complete new view immediately.
+      const deadline = Date.now() + 8;
+      const catchingUp = !cut && distance > 4;
+      const cx = L.cx + clamp(tx - L.cx, -4, 4);
+      const cz = L.cz + clamp(tz - L.cz, -4, 4);
+      let generated = catchingUp ? updateTerrain(cx * L.cell, (cz + Terrain.BIAS) * L.cell) : updateTerrain(x, z);
+      while (Terrain.queue.length && Date.now() < deadline) generated += Terrain.flushStrips(1);
+      if (catchingUp || Terrain.queue.length) return generated;
+      // Discard the late reply, then realign the existing worker. Recreating
+      // it here would synchronously copy a 2 MiB snapshot during the run.
+      if (!terrainBusy) {
+        recovering = false;
+        try { postTerrain({ type: 'align', x, z }); } catch { stopTerrainThread(); }
+      } else if (Date.now() - sentAt > 5000) {
+        stopTerrainThread();
+      }
+      return generated;
+    }
+    if (terrainBusy && Date.now() - sentAt > 5000) {
+      stopTerrainThread();
+      return updateTerrain(x, z);
+    }
+    if (!terrainBusy && (tx !== L.cx || tz !== L.cz)) {
+      try { postTerrain({ type: 'step', x, z }); } catch { stopTerrainThread(); return updateTerrain(x, z); }
+    }
+    return 0;
+  }
+
   function dispose() {
+    stopTerrainThread();
     Sound.dispose();
     App.gfx?.dispose();
     surface?.release();
     canvas.width = canvas.height = 1;
   }
   try {
+    // The fields are independent of route, time, and weather. Keep the procedural
+    // path for runtimes that cannot read the packaged bytes.
+    try { Nebula.fields = await readSkyFields(); } catch (error) { console.warn('星云纹理将现场生成', error); }
     await boot((fraction, label) => {
       if (cancelled()) throw Error('已取消');
       progress(fraction, label);
     });
     await App.later;
+    Terrain.surfaceCache = new Array(16384);
   } catch (error) {
     dispose();
     throw error;
@@ -115,79 +238,133 @@ async function createSession({ ctx, progress, cancelled, downloadSubpackage, sur
 
   let mode = 'title', last = 0, selection = 0, message = '', sceneryReady = false, generation = 0;
   let sceneryDownload, lastTitle = '', lastHud = '', lastSpeed = -1;
-  let slowFrames = 0, fastFrames = 0, holdUntil = 0;
-  function setLandscapeScale(value) {
-    if (Render.landscapeScale === value) return;
-    Render.setLandscapeScale(value);
-    lastTitle = '';
-    last = 0;
+  let sampleMs = 0, sampleFrames = 0, overBudget = 0, fps = 0, over48BudgetPct = 0;
+  let sceneMs = 0, presentMs = 0, lastHitch = -Infinity, lastHitchMs = 0;
+  const gear = () => Board.on() ? 'snowboard' : 'skis';
+  // The interval ending now belongs to the previous frame. Read its timings
+  // before tick overwrites them, and rate-limit console work on slower devices.
+  function reportHitch(time, elapsed) {
+    if (time - lastHitch < 2000 && elapsed < lastHitchMs * 2) return;
+    lastHitch = time;
+    lastHitchMs = elapsed;
+    const stepMs = Math.round(App.stepS * 1000);
+    console.warn('[ski:hitch] ' + JSON.stringify({
+      mountain: Course.mountainName(), gear: gear(), renderer: App.gfx.threeActive ? 'three' : 'legacy',
+      frame: Render.frame, z: Math.round(Render.cam.pos[2]), kmh: lastSpeed,
+      intervalMs: Math.round(elapsed), stepMs, terrainMs, renderMs: Math.max(0, sceneMs - stepMs), presentMs,
+      worker: !!terrainThread, recovering, gapM: terrainGap, uploads: terrainUploads, queued: Terrain.queue.length,
+    }));
   }
   let jumpId = null, tuckId = null;
+  let preparedRide = Variants.val.ride, bothRidesReady = false;
+  let layout = trailLayout(innerWidth, innerHeight, info.safeArea), lastKeys = '';
   const mountains = Course.mountains.filter(m => m.released);
   const session = {
     sceneCanvas: canvas,
+    get homeButton() { return { x: layout.left + 12, y: layout.top + 12, w: 96, h: 36 }; },
     present: surface ? present : null,
-    memoryWarning() {
-      setLandscapeScale(0.58);
-      fastFrames = 0; holdUntil = Date.now() + 15000;
-    },
-    shouldRender(time) {
-      if (mode === 'run') return !last || time - last >= 1000 / 30 - 1;
+    memoryWarning() { stopTerrainThread(); Trees.trimCache(Render.cam.pos); Terrain.surfaceCache.fill(null); },
+    shouldRender() {
+      if (mode === 'run' || preparedRide !== Variants.val.ride) return true;
       return !last || lastTitle !== [mode, selection, message].join('|');
     },
-    get state() { return { mode, landscapeScale: Render.landscapeScale, mountain: Course.mountainName(), speed: Game.s.speed, drop: Game.drop, steer: Input.u, jump: Input.jump, tuck: Input.tuck }; },
-    resize(w, h) { innerWidth = w; innerHeight = h; last = 0; lastTitle = lastHud = ''; if (View.w !== w || View.h !== h) fit(); },
+    get state() { return { mode, gear: gear(), fps, over48BudgetPct, renderer: App.gfx.threeActive ? 'three' : 'legacy', terrainWorker: !!terrainThread, landscapeScale: Render.landscapeScale, mountain: Course.mountainName(), speed: Game.s.speed, drop: Game.drop, steer: Input.u, jump: Input.jump, tuck: Input.tuck }; },
+    resize(w, h) {
+      innerWidth = w; innerHeight = h; last = 0; lastTitle = lastHud = '';
+      layout = trailLayout(w, h, (wx.getWindowInfo?.() || info).safeArea);
+      if (View.w !== w || View.h !== h) fit();
+    },
     reset() {
+      stopTerrainThread();
+      Sound.setOn(false);
       generation++; mode = 'title'; message = ''; last = 0; release();
       Game.mode = 'title'; Game.reset();
     },
     hide() {
       generation++;
+      stopTerrainThread();
       sceneryDownload?.cancel();
       if (mode === 'loading') { mode = 'title'; message = ''; }
-      document.hidden = true; last = slowFrames = fastFrames = 0; release(); Sound.setOn(false);
+      document.hidden = true; last = sampleMs = sampleFrames = overBudget = fps = over48BudgetPct = 0; release(); Sound.setOn(false);
     },
-    show() { document.hidden = false; last = 0; if (mode === 'run') Sound.setOn(true); },
+    show() {
+      document.hidden = false; last = 0;
+      if (mode === 'run') { prepareTerrainThread(); Sound.setOn(!Game.s.sbStand); }
+    },
     dispose,
     frame(time) {
       const elapsed = last ? time - last : 0;
       const dt = elapsed ? clamp(elapsed / 1000, 0, 0.05) : 1 / 60;
-      slowFrames = mode === 'run' && elapsed > 52 ? slowFrames + 1 : 0;
-      fastFrames = mode === 'run' && elapsed > 0 && elapsed < 39 ? fastFrames + 1 : 0;
-      if (slowFrames >= 12) {
-        setLandscapeScale(0.58);
-        slowFrames = 0;
-      } else if (fastFrames >= 90 && Date.now() >= holdUntil) {
-        setLandscapeScale(Render.landscapeScale < 0.78 ? 0.78 : 1);
-        fastFrames = 0;
+      if (mode === 'run' && elapsed > 0) {
+        if (elapsed >= 50) reportHitch(time, elapsed);
+        sampleMs += elapsed;
+        sampleFrames++;
+        if (elapsed > 1000 / 48) overBudget++;
+        if (sampleMs >= 2000) {
+          fps = Math.round(10000 * sampleFrames / sampleMs) / 10;
+          over48BudgetPct = Math.round(1000 * overBudget / sampleFrames) / 10;
+          sampleMs = sampleFrames = overBudget = 0;
+        }
+      } else {
+        sampleMs = sampleFrames = overBudget = fps = over48BudgetPct = 0;
       }
       last = time;
       if (App.gfx.lost) throw Error('雪迹图形上下文已丢失');
+      // First show the selection and progress text, then build the second
+      // model and track materials once, before posing the static preview.
+      if (preparedRide !== Variants.val.ride && mode !== 'changing') {
+        Skier.want();
+        Tracks.prepareRide();
+        preparedRide = Variants.val.ride;
+        bothRidesReady = true;
+        lastTitle = lastHud = '';
+      }
       const redrawScene = mode === 'run' || !lastTitle;
-      if (redrawScene) tick(dt, true);
+      if (redrawScene) {
+        const start = Date.now();
+        App.gfx.renderFrame(() => tick(dt, true));
+        sceneMs = Date.now() - start;
+      }
       lastTitle = mode === 'run' ? '' : [mode, selection, message].join('|');
       const speed = Math.round(Game.s.speed * 3.6);
-      const hud = mode === 'run' ? (surface ? 'run' : 'run|' + speed) : lastTitle;
+      const keys = Math.round(Game.s.charge * 24) + '/' + (tuckId !== null);
+      const standing = mode === 'run' && Game.s.sbStand;
+      let hud = mode === 'run' ? (standing ? 'standing' : 'run') : lastTitle;
+      if (mode === 'run' && !surface) hud += '|' + speed + '|' + keys;
+      const redrawKeys = mode === 'run' && keys !== lastKeys;
+      lastKeys = keys;
       const redrawHud = hud !== lastHud;
       const redrawSpeed = mode === 'run' && speed !== lastSpeed;
       if (redrawHud) {
+        if (mode === 'run') Sound.setOn(!standing);
         lastHud = hud;
         ctx.clearRect(0, 0, innerWidth, innerHeight);
         drawControls();
       }
+      if (mode === 'changing') { mode = 'title'; message = ''; }
       lastSpeed = speed;
-      return { redrawScene, redrawHud, redrawSpeed };
+      return { redrawScene, redrawHud, redrawSpeed, redrawKeys };
     },
     touch(type, event) {
       for (const p of event.changedTouches) {
         const id = p.identifier, x = p.clientX, y = p.clientY;
         if (type === 'TouchStart') {
           if (mode === 'title') {
-            if (inside(x, y, buttons().start)) start();
-            else if (inside(x, y, buttons().mountain)) { selection = (selection + 1) % mountains.length; message = ''; }
+            if (inside(x, y, layout.start)) start();
+            else if (inside(x, y, layout.mountain)) { selection = (selection + 1) % mountains.length; message = ''; }
+            else if (inside(x, y, layout.gear)) {
+              const ride = x < layout.gear[0] + layout.gear[2] / 2 ? 'a' : 'b';
+              if (ride !== Variants.val.ride) {
+                Variants.set('ride', ride);
+                if (!bothRidesReady) {
+                  mode = 'changing';
+                  message = Board.on() ? '正在换上单板…' : '正在换上双板…';
+                }
+              }
+            }
           } else if (mode === 'run') {
-            if (inside(x, y, buttons().jump)) { jumpId = id; Input.btn.jump = true; }
-            else if (inside(x, y, buttons().tuck)) { tuckId = id; Input.btn.tuck = true; }
+            if (inside(x, y, layout.jump)) { jumpId = id; Input.btn.jump = true; }
+            else if (inside(x, y, layout.tuck)) { tuckId = id; Input.btn.tuck = true; }
             else if (!Input.drag) Input.drag = { id, x0: x, y0: y, x, y };
           }
         } else if (type === 'TouchMove') {
@@ -212,9 +389,16 @@ async function createSession({ ctx, progress, cancelled, downloadSubpackage, sur
           await yieldFrame();
           if (generation !== token) return;
         }
+        // Submit the selected mountain's actual materials before starting the
+        // simulation and its worker timeout. The title already drew Hanyan.
+        if (App.gfx.threeActive) App.gfx.renderFrame(Render.render);
       }
+      // WeChat may synchronously copy the complete height snapshot across
+      // the worker bridge. Do this before the first timed skiing frame.
+      prepareTerrainThread();
       Game.start({ stand: true }); mode = 'run'; last = 0;
-      Sound.setOn(true);
+      wx.setPreferredFramesPerSecond?.(60);
+      Sound.setOn(!Game.s.sbStand);
     };
     if (!mountain.alpine || sceneryReady) return launch();
     mode = 'loading'; message = '正在下载雪场风景';
@@ -233,39 +417,47 @@ async function createSession({ ctx, progress, cancelled, downloadSubpackage, sur
     }
     launch();
   }
-  function buttons() {
-    const x = innerWidth / 2, h = innerHeight;
-    return { mountain: [x - 150, h - 81, 140, 48], start: [x + 10, h - 81, 140, 48],
-      jump: [innerWidth - 178, h - 76, 72, 56], tuck: [innerWidth - 94, h - 76, 72, 56] };
-  }
   function inside(x, y, [l,t,w,h]) { return x >= l && x <= l+w && y >= t && y <= t+h; }
+  function drawKeys(c) {
+    drawTrailKey(c, layout.jump, true, Math.round(Game.s.charge * 24) / 24);
+    drawTrailKey(c, layout.tuck, false, tuckId !== null ? 1 : 0);
+  }
   function drawControls() {
-    const b = buttons(), x = innerWidth / 2;
-    ctx.save(); ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    function label(text, x, y, size) { ctx.font = 'bold ' + size + 'px sans-serif'; ctx.fillStyle = '#ffffff'; ctx.fillText(text,x,y); }
-    function button([l,t,w,h], text) { ctx.fillStyle = 'rgba(14,35,51,.84)'; ctx.fillRect(l,t,w,h); label(text,l+w/2,t+h/2,17); }
+    ctx.save();
     if (mode === 'run') {
-      if (!surface) button([12, innerHeight - 67, 132, 45], Math.round(Game.s.speed * 3.6) + ' km/h');
-      button(b.jump,'跳跃'); button(b.tuck,'加速');
+      if (Game.s.sbStand) drawBoardStart(ctx, layout);
+      if (!surface) {
+        drawTrailSpeed(ctx, layout.speed[0], layout.speed[1], Math.round(Game.s.speed * 3.6));
+        drawKeys(ctx);
+      }
     } else {
-      ctx.fillStyle = 'rgba(8,23,36,.52)'; ctx.fillRect(0,0,innerWidth,innerHeight);
-      label('雪迹',x,innerHeight * .36,38);
-      label(message || '横拖转向 · 按住蓄力，松开跳跃',x,innerHeight * .54,16);
-      if (mode === 'title') { button(b.mountain,mountains[selection].zh + '  ›'); button(b.start,'自由滑'); }
+      drawTrailMenu(ctx, layout, mountains[selection].zh, selection, mountains.length, message, mode !== 'title', Board.on());
     }
     ctx.restore();
   }
   // Compose directly on the display GPU. Only changing HUD pixels cross the canvas bridge.
-  let hudTexture, composite, speedCanvas;
+  let hudTexture, composite, speedCanvas, keysCanvas;
+  function updateTile(canvas, overlay, box, draw) {
+    const rx = overlay.width / innerWidth, ry = overlay.height / innerHeight;
+    const [l, t, width, height] = box, x = Math.floor(l * rx), y = Math.floor(t * ry);
+    const w = Math.ceil((l + width) * rx) - x, h = Math.ceil((t + height) * ry) - y;
+    if (canvas.width !== w) canvas.width = w;
+    if (canvas.height !== h) canvas.height = h;
+    const c = canvas.getContext('2d');
+    c.setTransform(1, 0, 0, 1, 0, 0); c.clearRect(0, 0, w, h);
+    c.setTransform(rx, 0, 0, ry, -x, -y); draw(c);
+    App.gfx.updateImage(hudTexture, canvas, x, y);
+  }
   function present(overlay, frame) {
+    const start = Date.now();
     const gfx = App.gfx, gl = gfx.gl;
-    if (!composite) composite = gfx.pipeline({ name: 'skiDisplay', lib: [SL.common, SL.tonemap],
+    if (!composite) composite = gfx.pipeline({ name: 'skiDisplay',
       buffers: [], varyings: { uv: 'vec2f' }, textures: { tGame: '2d', tHud: '2d' },
       depth: false, depthTest: false, cull: 'none', vs: VS_FULLSCREEN,
       fs: `fn frag(v: VOut) -> FOut { var o: FOut;
         let hud: vec4f = tex(tHud, v.uv);
         o.color = vec4f(tex(tGame, v.uv).rgb, 1.0);
-        if (hud.a > 0.0) { o.color = vec4f(mix(o.color.rgb, toSRGB(hud.rgb), hud.a), 1.0); }
+        if (hud.a > 0.0) { o.color = vec4f(mix(o.color.rgb, hud.rgb, hud.a), 1.0); }
         return o; }` });
     if (!hudTexture || hudTexture.w !== overlay.width || hudTexture.h !== overlay.height) {
       gfx.destroyTexture(hudTexture);
@@ -274,23 +466,18 @@ async function createSession({ ctx, progress, cancelled, downloadSubpackage, sur
     }
     if (frame.redrawHud) gfx.updateImage(hudTexture, overlay);
     if (mode === 'run' && (frame.redrawSpeed || frame.redrawHud)) {
-      const rx = overlay.width / innerWidth, ry = overlay.height / innerHeight;
-      const x = Math.floor(12 * rx), y = Math.floor((innerHeight - 67) * ry);
-      const w = Math.ceil(144 * rx) - x, h = Math.ceil((innerHeight - 22) * ry) - y;
       if (!speedCanvas) speedCanvas = wx.createCanvas();
-      if (speedCanvas.width !== w) speedCanvas.width = w;
-      if (speedCanvas.height !== h) speedCanvas.height = h;
-      const c = speedCanvas.getContext('2d');
-      c.setTransform(1, 0, 0, 1, 0, 0); c.clearRect(0, 0, w, h);
-      c.setTransform(rx, 0, 0, ry, 12 * rx - x, (innerHeight - 67) * ry - y);
-      c.fillStyle = 'rgba(14,35,51,.84)'; c.fillRect(0, 0, 132, 45);
-      c.fillStyle = '#ffffff'; c.font = 'bold 17px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle';
-      c.fillText(lastSpeed + ' km/h', 66, 22.5);
-      gfx.updateImage(hudTexture, speedCanvas, x, y);
+      updateTile(speedCanvas, overlay, layout.speed, c => drawTrailSpeed(c, layout.speed[0], layout.speed[1], lastSpeed));
+    }
+    if (mode === 'run' && (frame.redrawKeys || frame.redrawHud)) {
+      if (!keysCanvas) keysCanvas = wx.createCanvas();
+      const [x, y, size] = layout.jump;
+      updateTile(keysCanvas, overlay, [x, y, size * 2 + 10, size], drawKeys);
     }
     gfx.beginRaw(null, 0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
     gfx.draw(composite, { tex: { tGame: gfx.screen.color, tHud: hudTexture }, count: 3 });
     gfx.endPass();
+    presentMs = Date.now() - start;
   }
   return session;
 }

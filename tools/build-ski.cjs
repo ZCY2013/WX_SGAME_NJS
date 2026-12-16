@@ -29,6 +29,17 @@ const engine = files.map(name => {
 }).join('\n');
 if (/\b(?:Function|eval)\s*\(/.test(engine)) throw Error('Dynamic JavaScript in native ski engine');
 const host = path.join(upstream, 'wechat');
+// Only the marked CPU terrain code is needed in the worker, not the meshes or shaders.
+const terrain = read(path.join(src, '04_terrain.js'));
+const cpuSections = [...terrain.matchAll(/\/\*terrain-worker\{\*\/([\s\S]*?)\/\*\}terrain-worker\*\//g)];
+if (cpuSections.length !== 3) throw Error('Check terrain worker sections before packaging');
+const workerEngine = ['00_util.js', '00b_variants.js', '03_course.js'].map(name => read(path.join(src, name)))
+  .concat(cpuSections.map(match => match[1])).join('\n');
+const workerSource = read(path.join(host, 'terrain-worker.js')).replace('/*__TERRAIN_ENGINE__*/', () => workerEngine);
+esbuild.buildSync({
+  stdin: { contents: workerSource, resolveDir: host }, outfile: path.join(root, 'workers/ski-terrain.js'),
+  bundle: true, format: 'iife', target: 'es2018', minify: true, charset: 'utf8',
+});
 const source = read(path.join(host, 'session.js')).replace('/*__ENGINE__*/', () => engine);
 esbuild.buildSync({
   stdin: { contents: source, resolveDir: host, sourcefile: 'cold-smoke-native.js' },
